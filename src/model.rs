@@ -1,0 +1,1016 @@
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::PathBuf};
+
+pub const FPS: f64 = 30.0;
+pub type Tick = i64;
+pub fn seconds(t: Tick) -> f64 {
+    t as f64 / FPS
+}
+pub fn ticks(s: f64) -> Tick {
+    (s * FPS).round().max(0.0) as Tick
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vibrance: f32,
+    pub temperature: f32,
+    pub tint: f32,
+    pub shadows: f32,
+    pub highlights: f32,
+    /// Stops of light, −2 to +2.
+    pub exposure: f32,
+    /// 0 to 1: darker corners.
+    pub vignette: f32,
+    /// 0 to 1: contrast-adaptive sharpening.
+    pub sharpen: f32,
+    /// 0 to 1: video noise reduction.
+    pub denoise: f32,
+    pub volume_db: f32,
+    pub noise_reduction: f32,
+    /// The point EQ of 0.14. Earlier EQ settings (`eq`, `eq_curve`) are ignored when loading.
+    pub equalizer: crate::equalizer::Equalizer,
+    /// Off hears the clip without any EQ (new or earlier), keeping its settings.
+    pub eq_on: bool,
+    pub grading: crate::grading::Grading,
+    /// Before 0.12 the only compressor setting (0 = off); read from old projects, never written.
+    #[serde(skip_serializing)]
+    pub compression: f32,
+    pub compressor: bool,
+    pub compressor_profile: crate::dynamics::Profile,
+    pub compressor_amount: f32,
+    pub limiter: bool,
+    pub limiter_gain_db: f32,
+    pub ceiling_db: f32,
+    pub normalize: bool,
+    pub loudness_target: crate::dynamics::Target,
+    pub transform: crate::transform::Transform,
+    pub stabilize: crate::stabilize::Level,
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            vibrance: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
+            shadows: 0.0,
+            highlights: 0.0,
+            exposure: 0.0,
+            vignette: 0.0,
+            sharpen: 0.0,
+            denoise: 0.0,
+            volume_db: 0.0,
+            noise_reduction: 0.0,
+            equalizer: Default::default(),
+            eq_on: true,
+            grading: crate::grading::Grading::default(),
+            compression: 0.0,
+            compressor: false,
+            compressor_profile: Default::default(),
+            compressor_amount: 0.5,
+            limiter: true,
+            limiter_gain_db: 0.0,
+            ceiling_db: -1.0,
+            normalize: false,
+            loudness_target: Default::default(),
+            transform: Default::default(),
+            stabilize: Default::default(),
+        }
+    }
+}
+impl Effects {
+    pub fn sanitize(&mut self) {
+        fn clamp(v: &mut f32, min: f32, max: f32, fallback: f32) {
+            *v = if v.is_finite() {
+                v.clamp(min, max)
+            } else {
+                fallback
+            };
+        }
+        clamp(&mut self.brightness, -0.5, 0.5, 0.0);
+        clamp(&mut self.contrast, 0.5, 1.5, 1.0);
+        clamp(&mut self.saturation, 0.0, 2.0, 1.0);
+        clamp(&mut self.vibrance, -1.0, 1.0, 0.0);
+        for v in [
+            &mut self.temperature,
+            &mut self.tint,
+            &mut self.shadows,
+            &mut self.highlights,
+        ] {
+            clamp(v, -1.0, 1.0, 0.0);
+        }
+        clamp(&mut self.exposure, -2.0, 2.0, 0.0);
+        for v in [&mut self.vignette, &mut self.sharpen, &mut self.denoise] {
+            clamp(v, 0.0, 1.0, 0.0);
+        }
+        clamp(&mut self.volume_db, -60.0, 24.0, 0.0);
+        clamp(&mut self.noise_reduction, 0.0, 1.0, 0.0);
+        clamp(&mut self.compression, 0.0, 1.0, 0.0);
+        if self.compression > 0.001 {
+            self.compressor = true;
+            self.compressor_amount = self.compression;
+        }
+        self.compression = 0.0;
+        clamp(&mut self.compressor_amount, 0.0, 1.0, 0.5);
+        clamp(&mut self.limiter_gain_db, 0.0, 18.0, 0.0);
+        clamp(&mut self.ceiling_db, -12.0, 0.0, -1.0);
+        self.grading.sanitize();
+        self.transform.sanitize();
+        self.equalizer.sanitize();
+    }
+    /// Stages at their neutral value are left out: they would not change the picture but each
+    /// costs a full pass (colorbalance also converts to RGB), which matters most at 4K export.
+    pub fn video_filter(&self) -> String {
+        let mut stages = Vec::new();
+        // Noise is removed first, before anything amplifies it.
+        if self.denoise > 0.0 {
+            let a = self.denoise;
+            stages.push(format!(
+                "hqdn3d={:.3}:{:.3}:{:.3}:{:.3}",
+                4.0 * a,
+                3.0 * a,
+                6.0 * a,
+                4.5 * a
+            ));
+        }
+        if self.exposure != 0.0 {
+            stages.push(format!("exposure=exposure={:.3}", self.exposure));
+        }
+        if self.brightness != 0.0 || self.contrast != 1.0 || self.saturation != 1.0 {
+            stages.push(format!(
+                "eq=brightness={}:contrast={}:saturation={}",
+                self.brightness, self.contrast, self.saturation
+            ));
+        }
+        if self.vibrance != 0.0 {
+            stages.push(format!("vibrance=intensity={}", self.vibrance));
+        }
+        if self.shadows != 0.0
+            || self.tint != 0.0
+            || self.temperature != 0.0
+            || self.highlights != 0.0
+        {
+            stages.push(format!(
+                "colorbalance=rs={}:gs={}:bs={}:gm={}:rm={}:bm={}:rh={}:gh={}:bh={}",
+                self.shadows * 0.15,
+                self.shadows * 0.15,
+                self.shadows * 0.15,
+                self.tint * 0.12,
+                self.temperature * 0.12,
+                -self.temperature * 0.12,
+                self.highlights * 0.15,
+                self.highlights * 0.15,
+                self.highlights * 0.15
+            ));
+        }
+        if self.sharpen > 0.0 {
+            stages.push(format!("cas=strength={:.3}", self.sharpen));
+        }
+        // Last, so the corners darken whatever the picture became.
+        if self.vignette > 0.0 {
+            stages.push(format!("vignette=angle={:.4}", self.vignette * 1.2));
+        }
+        if stages.is_empty() {
+            "null".into()
+        } else {
+            stages.join(",")
+        }
+    }
+    /// The FFmpeg part of the sound: the equalizer. Noise reduction blends in a cleaned copy
+    /// (see `voice`); compressor, gain and limiter run in `dynamics`.
+    pub fn audio_filter(&self) -> String {
+        self.equalizer
+            .filter()
+            .filter(|_| self.eq_on)
+            .unwrap_or_else(|| "anull".into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Media {
+    pub id: u64,
+    pub original: PathBuf,
+    pub proxy: PathBuf,
+    pub name: String,
+    pub duration: Tick,
+    pub width: u32,
+    pub height: u32,
+    pub has_audio: bool,
+    #[serde(default)]
+    pub source_rate: Option<crate::rate::FrameRate>,
+    #[serde(default)]
+    pub thumbnail: PathBuf,
+}
+
+impl Media {
+    pub fn audio_only(&self) -> bool {
+        self.proxy
+            .file_name()
+            .is_some_and(|name| name == "audio-only.wv")
+    }
+    /// A still image (its proxy is a scaled-down PNG). Its clips hold the picture.
+    pub fn is_image(&self) -> bool {
+        self.proxy
+            .file_name()
+            .is_some_and(|name| name == "image.png")
+    }
+}
+
+/// How long an image lasts when it is added to the timeline: two seconds.
+pub const IMAGE: Tick = 60;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u64,
+    pub media_id: u64,
+    pub source_in: Tick,
+    pub duration: Tick,
+    pub effects: Effects,
+    #[serde(default)]
+    pub transitions: crate::transitions::Transitions,
+    /// A still frame: shows the frame at `source_in` for its whole duration, without sound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
+}
+
+/// Default length of a still frame added with F: 1.5 s.
+pub const STILL: Tick = 45;
+/// Longest a still frame can be stretched: ten minutes.
+pub const MAX_STILL: Tick = 30 * 600;
+
+/// Session-only selection; primary identifies the most recently selected clip.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClipSelection {
+    pub primary: Option<u64>,
+    pub ids: HashSet<u64>,
+}
+impl ClipSelection {
+    pub fn single(id: Option<u64>) -> Self {
+        let mut s = Self::default();
+        s.set(id);
+        s
+    }
+    pub fn set(&mut self, id: Option<u64>) {
+        self.primary = id;
+        self.ids = id.into_iter().collect();
+    }
+    pub fn replace(&mut self, ids: impl IntoIterator<Item = u64>) {
+        let ids: Vec<_> = ids.into_iter().collect();
+        self.primary = ids.last().copied();
+        self.ids = ids.into_iter().collect();
+    }
+    pub fn toggle(&mut self, id: u64) {
+        if self.ids.remove(&id) {
+            if self.primary == Some(id) {
+                self.primary = self.ids.iter().min().copied();
+            }
+        } else {
+            self.ids.insert(id);
+            self.primary = Some(id);
+        }
+    }
+    pub fn retain(&mut self, project: &Project) {
+        let existing: HashSet<_> = project.clips.iter().map(|c| c.id).collect();
+        self.ids.retain(|id| existing.contains(id));
+        if self.primary.is_none_or(|id| !self.ids.contains(&id)) {
+            self.primary = project
+                .clips
+                .iter()
+                .find(|c| self.ids.contains(&c.id))
+                .map(|c| c.id);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    /// Shown in the title bar; by default the date the project was created.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tracks: crate::tracks::Tracks,
+    pub version: u32,
+    pub media: Vec<Media>,
+    pub clips: Vec<Clip>,
+    pub next_id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<std::sync::Arc<crate::lut::Cube>>,
+}
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            version: 1,
+            tracks: Default::default(),
+            media: vec![],
+            clips: vec![],
+            next_id: 1,
+            looks: vec![],
+        }
+    }
+}
+impl Project {
+    /// Keep one asset per table; clip and history clones share its allocation.
+    pub fn add_look(&mut self, look: std::sync::Arc<crate::lut::Cube>) -> Result<(), String> {
+        if self.looks.iter().any(|l| l.id() == look.id()) {
+            return Ok(());
+        }
+        if self.looks.len() >= 64
+            || self.looks.iter().map(|l| l.nodes()).sum::<usize>() + look.nodes() > 1_000_000
+        {
+            return Err(
+                "This project has reached its imported LUT limit (64 looks or one million color samples)."
+                    .into(),
+            );
+        }
+        self.looks.push(look);
+        self.version = self.version.max(2);
+        Ok(())
+    }
+    pub fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+    pub fn duration(&self) -> Tick {
+        self.clips.iter().map(|c| c.duration).sum()
+    }
+    pub fn media(&self, id: u64) -> Option<&Media> {
+        self.media.iter().find(|m| m.id == id)
+    }
+    pub fn append(&mut self, media_id: u64) -> Option<u64> {
+        let media = self.media(media_id)?;
+        if media.audio_only() {
+            return None;
+        }
+        if media.is_image() {
+            return self.insert_clip(media_id, Tick::MAX);
+        }
+        let duration = media.duration;
+        if duration < 1 {
+            return None;
+        }
+        let id = self.alloc_id();
+        self.clips.push(Clip {
+            id,
+            media_id,
+            source_in: 0,
+            duration,
+            effects: Effects::default(),
+            transitions: Default::default(),
+            still: false,
+        });
+        Some(id)
+    }
+    /// Half-open timeline intervals: an exact cut belongs to the clip on its right.
+    pub fn at(&self, time: Tick) -> Option<(usize, Tick)> {
+        if time < 0 {
+            return None;
+        }
+        let mut start = 0;
+        for (index, clip) in self.clips.iter().enumerate() {
+            if time < start + clip.duration {
+                return Some((index, start));
+            }
+            start += clip.duration;
+        }
+        None
+    }
+    pub fn split(&mut self, time: Tick) -> bool {
+        let Some((index, start)) = self.at(time) else {
+            return false;
+        };
+        let offset = time - start;
+        if offset < 1 || offset >= self.clips[index].duration {
+            return false;
+        }
+        let mut right = self.clips[index].clone();
+        right.id = self.alloc_id();
+        if !right.still {
+            right.source_in += offset;
+        }
+        right.duration -= offset;
+        right.transitions.fade_in = 0;
+        right.transitions.audio_fade_in = 0;
+        self.clips[index].transitions.fade_out = 0;
+        self.clips[index].transitions.audio_fade_out = 0;
+        self.clips[index].transitions.crossfade = 0;
+        self.clips[index].duration = offset;
+        self.clips.insert(index + 1, right);
+        crate::transitions::reconcile(self);
+        true
+    }
+    pub fn split_range(&mut self, a: Tick, b: Tick) -> bool {
+        let lo = a.min(b).clamp(0, self.duration());
+        let hi = a.max(b).clamp(0, self.duration());
+        if hi <= lo {
+            return false;
+        }
+        let right = self.split(hi);
+        self.split(lo) || right
+    }
+    /// Crop intersecting source intervals; vector order provides ripple with no gaps.
+    pub fn delete_range(&mut self, a: Tick, b: Tick) -> bool {
+        let lo = a.min(b).clamp(0, self.duration());
+        let hi = a.max(b).clamp(0, self.duration());
+        if hi <= lo {
+            return false;
+        }
+        self.split_range(lo, hi);
+        let mut start = 0;
+        let ids = self
+            .clips
+            .iter()
+            .filter_map(|clip| {
+                let remove = start >= lo && start < hi;
+                start += clip.duration;
+                remove.then_some(clip.id)
+            })
+            .collect();
+        self.delete_clips(&ids);
+        true
+    }
+    /// Main-track clips and the picture and sound items of the optional tracks, as clips:
+    /// everything whose effects need preparing (voice cleanup, motion, loudness).
+    pub fn all_clips(&self) -> Vec<Clip> {
+        self.clips
+            .iter()
+            .cloned()
+            .chain(self.tracks.items.iter().filter_map(|i| i.as_clip(self)))
+            .collect()
+    }
+    /// Adds `media` to the main track at the cut nearest `at` (0 is the start; past the end
+    /// is the end). Images become 2-second stills. Returns the new clip's id.
+    pub fn insert_clip(&mut self, media: u64, at: Tick) -> Option<u64> {
+        let m = self.media(media)?;
+        let (image, length) = (m.is_image(), m.duration);
+        let mut cut = 0;
+        let mut index = self.clips.len();
+        let mut best = Tick::MAX;
+        for (i, c) in std::iter::once(0)
+            .chain(self.clips.iter().map(|c| c.duration))
+            .enumerate()
+        {
+            cut += c;
+            if (cut - at).abs() < best {
+                best = (cut - at).abs();
+                index = i;
+            }
+        }
+        let id = self.alloc_id();
+        self.clips.insert(
+            index,
+            Clip {
+                id,
+                media_id: media,
+                source_in: 0,
+                duration: if image { IMAGE } else { length },
+                effects: Effects::default(),
+                transitions: Default::default(),
+                still: image,
+            },
+        );
+        if image {
+            self.version = self.version.max(9);
+        }
+        crate::transitions::reconcile(self);
+        Some(id)
+    }
+    /// F: holds the frame under the playhead for [`STILL`] ticks, then playback continues
+    /// where it was. At the very end it holds the last frame. Returns the new clip's id.
+    pub fn insert_still(&mut self, time: Tick) -> Option<u64> {
+        // The clip whose frame is held, the frame, and where the still goes.
+        let (template, frame, index) = match self.at(time) {
+            Some((i, start)) => {
+                let c = self.clips[i].clone();
+                let frame = if c.still {
+                    c.source_in
+                } else {
+                    c.source_in + time - start
+                };
+                if time > start && self.split(time) {
+                    (c, frame, i + 1)
+                } else {
+                    (c, frame, i)
+                }
+            }
+            None if time >= self.duration() => {
+                let c = self.clips.last()?.clone();
+                let frame = if c.still {
+                    c.source_in
+                } else {
+                    c.source_in + c.duration - 1
+                };
+                (c, frame, self.clips.len())
+            }
+            None => return None,
+        };
+        let id = self.alloc_id();
+        // Still frames are format 9: older versions would play the source instead.
+        self.version = self.version.max(9);
+        self.clips.insert(
+            index,
+            Clip {
+                id,
+                source_in: frame,
+                duration: STILL,
+                still: true,
+                transitions: Default::default(),
+                ..template
+            },
+        );
+        crate::transitions::reconcile(self);
+        Some(id)
+    }
+    pub fn trim_before(&mut self, time: Tick) -> Option<Tick> {
+        let (_, start) = self.at(time)?;
+        self.delete_range(start, time).then_some(start)
+    }
+    /// C removes the portion immediately before the playhead. On an existing
+    /// cut it removes the preceding clip; at the timeline end, the last clip.
+    pub fn cut_before(&mut self, time: Tick) -> Option<Tick> {
+        if time <= 0 || time > self.duration() {
+            return None;
+        }
+        let (_, start) = self.at(time - 1)?;
+        self.delete_range(start, time).then_some(start)
+    }
+    pub fn delete_clips(&mut self, ids: &HashSet<u64>) -> Option<Tick> {
+        let joins: std::collections::HashMap<_, _> = self
+            .clips
+            .windows(2)
+            .map(|pair| (pair[0].id, pair[1].id))
+            .collect();
+        let mut start = 0;
+        let mut first = None;
+        self.clips.retain(|clip| {
+            let remove = ids.contains(&clip.id);
+            if remove && first.is_none() {
+                first = Some(start);
+            }
+            start += clip.duration;
+            !remove
+        });
+        for i in 0..self.clips.len() {
+            let next = self.clips.get(i + 1).map(|c| c.id);
+            if joins.get(&self.clips[i].id).copied() != next {
+                self.clips[i].transitions.crossfade = 0;
+            }
+        }
+        crate::transitions::reconcile(self);
+        first
+    }
+    /// Positive delta moves an edge right. Adjacent clips ripple; source bounds
+    /// and a minimum one-frame duration prevent gaps and invalid source reads.
+    pub fn trim_edge(&mut self, id: u64, left: bool, delta: Tick) -> Option<Tick> {
+        let index = self.clips.iter().position(|c| c.id == id)?;
+        let clip = &self.clips[index];
+        let media_end = self.media(clip.media_id)?.duration;
+        // A still has no source range: either edge only changes its length.
+        let applied = if clip.still {
+            if left {
+                delta.clamp(clip.duration - MAX_STILL, clip.duration - 1)
+            } else {
+                delta.clamp(1 - clip.duration, MAX_STILL - clip.duration)
+            }
+        } else if left {
+            delta.clamp(-clip.source_in, clip.duration - 1)
+        } else {
+            delta.clamp(
+                1 - clip.duration,
+                media_end - clip.source_in - clip.duration,
+            )
+        };
+        let clip = &mut self.clips[index];
+        if left {
+            if !clip.still {
+                clip.source_in += applied;
+            }
+            clip.duration -= applied;
+        } else {
+            clip.duration += applied;
+        }
+        crate::transitions::reconcile(self);
+        Some(applied)
+    }
+    pub fn delete_clip(&mut self, id: u64) -> Option<Tick> {
+        let mut start = 0;
+        for (i, clip) in self.clips.iter().enumerate() {
+            if clip.id == id {
+                self.clips.remove(i);
+                if i > 0 {
+                    self.clips[i - 1].transitions.crossfade = 0;
+                }
+                crate::transitions::reconcile(self);
+                return Some(start);
+            }
+            start += clip.duration;
+        }
+        None
+    }
+    pub fn validate(&mut self) -> Result<(), String> {
+        if !(1..=14).contains(&self.version) {
+            return Err("This project uses a different MiniCut version.".into());
+        }
+        if self.media.len() > 10_000 || self.clips.len() > 100_000 {
+            return Err("Project is too large.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for m in &self.media {
+            if !ids.insert(m.id)
+                || m.duration < 1
+                || m.duration > 30 * 86400 * 7
+                || m.width == 0
+                || m.height == 0
+            {
+                return Err("Invalid media in project.".into());
+            }
+        }
+        for clip in &self.clips {
+            let media = self
+                .media(clip.media_id)
+                .ok_or("A clip refers to missing media.")?;
+            let range = if clip.still {
+                clip.source_in < media.duration && clip.duration <= MAX_STILL
+            } else {
+                clip.source_in
+                    .checked_add(clip.duration)
+                    .is_some_and(|end| end <= media.duration)
+            };
+            if !ids.insert(clip.id) || clip.source_in < 0 || clip.duration < 1 || !range {
+                return Err("Invalid clip range in project.".into());
+            }
+        }
+        for item in &self.tracks.items {
+            if !ids.insert(item.id) {
+                return Err("Duplicate track item ID.".into());
+            }
+            self.tracks.validate_item(self, item)?;
+        }
+        for curve in &self.tracks.curves {
+            if curve.0.windows(2).any(|p| p[0].0 >= p[1].0)
+                || curve
+                    .0
+                    .iter()
+                    .any(|(t, v)| *t < 0 || !(-60.0..=12.0).contains(v))
+            {
+                return Err("Invalid automation points.".into());
+            }
+        }
+        self.next_id = ids
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Invalid ID.")?;
+        if self.looks.len() > 64 || self.looks.iter().map(|l| l.nodes()).sum::<usize>() > 1_000_000
+        {
+            return Err("This project contains too many imported LUT samples.".into());
+        }
+        for clip in &mut self.clips {
+            // A compression amount from before 0.12 becomes the format 7 compressor.
+            if clip.effects.compression > 0.001 {
+                self.version = self.version.max(7);
+            }
+            clip.effects.sanitize();
+            clip.effects.grading.lut = if let Some(id) = &clip.effects.grading.lut_id {
+                Some(
+                    self.looks
+                        .iter()
+                        .find(|l| l.id() == id)
+                        .ok_or("A clip refers to a missing LUT.")?
+                        .clone(),
+                )
+            } else {
+                None
+            };
+        }
+        crate::transitions::reconcile(self);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+}
+impl History {
+    pub fn record(&mut self, before: Project, after: &Project) {
+        if &before == after {
+            return;
+        }
+        self.undo.push(before);
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    pub fn undo(&mut self, project: &mut Project) -> bool {
+        if let Some(previous) = self.undo.pop() {
+            self.redo.push(std::mem::replace(project, previous));
+            true
+        } else {
+            false
+        }
+    }
+    pub fn redo(&mut self, project: &mut Project) -> bool {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(project, next));
+            true
+        } else {
+            false
+        }
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn project() -> Project {
+        let mut p = Project::default();
+        let id = p.alloc_id();
+        p.media.push(Media {
+            id,
+            original: "original.mov".into(),
+            proxy: "proxy.mp4".into(),
+            thumbnail: PathBuf::new(),
+            name: "Test".into(),
+            duration: 300,
+            width: 1280,
+            height: 720,
+            has_audio: true,
+            source_rate: None,
+        });
+        p.append(id);
+        p
+    }
+    #[test]
+    fn insert_clip_goes_to_the_nearest_cut_and_images_become_stills() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        // Cuts at 0, 100, 200, 300: 140 is nearest 100.
+        p.insert_clip(1, 140).unwrap();
+        let starts: Vec<_> = p.clips.iter().map(|c| (c.source_in, c.duration)).collect();
+        assert_eq!(starts, [(0, 100), (0, 300), (100, 100), (200, 100)]);
+        p.insert_clip(1, 0).unwrap();
+        assert_eq!(p.clips[0].duration, 300);
+        let id = p.alloc_id();
+        p.media.push(Media {
+            id,
+            proxy: "cache/x/image.png".into(),
+            duration: MAX_STILL,
+            has_audio: false,
+            ..p.media[0].clone()
+        });
+        let still = p.insert_clip(id, Tick::MAX).unwrap();
+        let last = p.clips.last().unwrap();
+        assert_eq!((last.id, last.still, last.duration), (still, true, IMAGE));
+        let appended = p.append(id).unwrap();
+        assert!(p
+            .clips
+            .iter()
+            .any(|c| c.id == appended && c.still && c.duration == IMAGE));
+        assert!(p.validate().is_ok());
+    }
+    #[test]
+    fn stills_hold_a_frame_then_the_clip_continues() {
+        let mut p = project();
+        p.clips[0].effects.brightness = 0.2;
+        // Mid-clip: split there, a 1.5 s still of that frame, then the rest from the same frame.
+        let id = p.insert_still(100).unwrap();
+        let shape: Vec<_> = p
+            .clips
+            .iter()
+            .map(|c| (c.source_in, c.duration, c.still))
+            .collect();
+        assert_eq!(
+            shape,
+            [(0, 100, false), (100, STILL, true), (100, 200, false)]
+        );
+        assert_eq!(p.clips[1].id, id);
+        assert_eq!(p.clips[1].effects.brightness, 0.2);
+        assert_eq!(p.duration(), 300 + STILL);
+        assert!(p.version >= 9);
+        // At a cut: no split, the still shows the next clip's first frame.
+        let mut q = project();
+        q.split(100);
+        q.insert_still(100).unwrap();
+        assert_eq!((q.clips[1].source_in, q.clips[1].still), (100, true));
+        assert_eq!(q.clips.len(), 3);
+        // At the end: the last frame, after the last clip.
+        let mut r = project();
+        r.insert_still(300).unwrap();
+        assert_eq!((r.clips[1].source_in, r.clips[1].still), (299, true));
+        // Splitting or trimming a still keeps its frame; it can grow past the source's end.
+        let still = r.clips[1].id;
+        assert_eq!(r.trim_edge(still, false, 600), Some(600));
+        assert_eq!(r.clips[1].duration, STILL + 600);
+        assert_eq!(r.trim_edge(still, true, -30), Some(-30));
+        assert_eq!(r.clips[1].source_in, 299);
+        r.split(300 + 10);
+        assert!(r.clips[1..].iter().all(|c| c.still && c.source_in == 299));
+        assert!(r.validate().is_ok());
+        // A still over another still holds the same frame.
+        let mut t = project();
+        t.insert_still(50);
+        t.insert_still(60);
+        assert!(t.clips[1..3].iter().all(|c| c.still && c.source_in == 50));
+    }
+    #[test]
+    fn split_retains_source_and_effects() {
+        let mut p = project();
+        p.clips[0].effects.brightness = 0.2;
+        assert!(p.split(90));
+        assert_eq!(p.duration(), 300);
+        assert_eq!(p.clips[1].source_in, 90);
+        assert_eq!(p.clips[1].duration, 210);
+        assert_eq!(p.clips[1].effects.brightness, 0.2);
+        assert_ne!(p.clips[0].id, p.clips[1].id);
+    }
+    #[test]
+    fn boundary_splits_are_noops() {
+        let mut p = project();
+        assert!(!p.split(0));
+        assert!(!p.split(300));
+        assert!(!p.split(-2));
+        assert!(!p.split(900));
+        assert_eq!(p.clips.len(), 1);
+    }
+    #[test]
+    fn box_delete_ripples_and_preserves_offsets() {
+        let mut p = project();
+        p.split(120);
+        p.split(180);
+        assert!(p.delete_range(240, 60));
+        assert_eq!(p.duration(), 120);
+        assert_eq!(p.clips.len(), 2);
+        assert_eq!(p.clips[1].source_in, 240);
+        assert_eq!(p.at(60), Some((1, 60)));
+    }
+    #[test]
+    fn option_click_only_trims_current_clip() {
+        let mut p = project();
+        p.split(150);
+        assert_eq!(p.trim_before(210), Some(150));
+        assert_eq!(p.duration(), 240);
+        assert_eq!(p.clips[0].duration, 150);
+        assert_eq!(p.clips[1].source_in, 210);
+    }
+    #[test]
+    fn reverse_box_splits_twice_without_deleting() {
+        let mut p = project();
+        assert!(p.split_range(210, 60));
+        assert_eq!(
+            p.clips.iter().map(|c| c.duration).collect::<Vec<_>>(),
+            vec![60, 150, 90]
+        );
+    }
+    #[test]
+    fn full_delete_and_undo_round_trip() {
+        let mut p = project();
+        let original = p.clone();
+        let mut h = History::default();
+        p.delete_range(-10, 1000);
+        h.record(original.clone(), &p);
+        assert_eq!(p.duration(), 0);
+        assert!(h.undo(&mut p));
+        assert_eq!(p, original);
+        assert!(h.redo(&mut p));
+        assert!(p.clips.is_empty());
+    }
+    #[test]
+    fn repeated_edits_never_create_gaps_or_zero_length_clips() {
+        let mut p = project();
+        for n in 0..80 {
+            let t = (n * 71) % (p.duration().max(1));
+            p.split(t);
+            if n % 3 == 0 {
+                p.delete_range(t, t + 2);
+            }
+            assert!(p.validate().is_ok());
+            assert!(p.clips.iter().all(|c| c.duration > 0));
+        }
+    }
+    #[test]
+    fn old_effects_and_new_controls_round_trip() {
+        // EQ settings from before 0.14 are dropped: those clips load flat.
+        let old: Effects = serde_json::from_str(
+            r#"{"eq":[1,2,3,4,5],"eq_curve":[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7],"brightness":0.2}"#,
+        )
+        .unwrap();
+        assert!(old.equalizer.is_flat() && old.audio_filter() == "anull");
+        assert_eq!(old.brightness, 0.2);
+        assert!(!old.grading.active());
+        let mut p = project();
+        p.clips[0].effects = old;
+        p.clips[0].effects.equalizer = (crate::equalizer::PRESETS[1].build)();
+        p.clips[0].effects.grading.wheels[2].hue = 245.0;
+        p.clips[0].effects.grading.wheels[2].saturation = 0.4;
+        let mut loaded: Project = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(p, loaded);
+    }
+    #[test]
+    fn multiple_selection_toggles_and_bulk_delete_ripples_once() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let ids: Vec<_> = p.clips.iter().map(|c| c.id).collect();
+        let before = p.clone();
+        let mut selected = ClipSelection::single(Some(ids[0]));
+        selected.toggle(ids[2]);
+        assert_eq!(selected.ids.len(), 2);
+        selected.toggle(ids[0]);
+        assert_eq!(selected.primary, Some(ids[2]));
+        selected.toggle(ids[0]);
+        assert_eq!(p.delete_clips(&selected.ids), Some(0));
+        assert_eq!(p.clips.len(), 1);
+        assert_eq!(p.clips[0].source_in, 100);
+        assert_eq!(p.duration(), 100);
+        selected.retain(&p);
+        assert!(selected.ids.is_empty());
+        assert_eq!(selected.primary, None);
+        let mut history = History::default();
+        history.record(before.clone(), &p);
+        assert!(history.undo(&mut p));
+        assert_eq!(p, before);
+        selected.replace(p.clips.iter().map(|c| c.id));
+        assert_eq!(selected.ids.len(), 3);
+        p.delete_clips(&selected.ids);
+        assert!(p.clips.is_empty());
+    }
+    #[test]
+    fn c_removes_only_the_segment_before_the_header() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        assert_eq!(p.cut_before(0), None);
+        assert_eq!(p.cut_before(150), Some(100));
+        assert_eq!(
+            p.clips
+                .iter()
+                .map(|c| (c.source_in, c.duration))
+                .collect::<Vec<_>>(),
+            vec![(0, 100), (150, 50), (200, 100)]
+        );
+        assert_eq!(p.cut_before(100), Some(0)); // At an existing cut, remove its left neighbor.
+        assert_eq!(p.clips[0].source_in, 150);
+        assert_eq!(p.cut_before(p.duration()), Some(50));
+        assert_eq!(p.duration(), 50);
+        p.validate().unwrap();
+    }
+    #[test]
+    fn corners_restore_source_and_respect_both_limits() {
+        let mut p = project();
+        p.delete_range(0, 60);
+        p.delete_range(120, 240);
+        let id = p.clips[0].id;
+        p.clips[0].effects.volume_db = -6.0;
+        assert_eq!((p.clips[0].source_in, p.clips[0].duration), (60, 120));
+        assert_eq!(p.trim_edge(id, true, -500), Some(-60));
+        assert_eq!((p.clips[0].source_in, p.clips[0].duration), (0, 180));
+        assert_eq!(p.trim_edge(id, false, 500), Some(120));
+        assert_eq!(p.duration(), 300);
+        assert_eq!(p.clips[0].effects.volume_db, -6.0);
+        assert_eq!(p.trim_edge(id, true, 500), Some(299));
+        assert_eq!(p.duration(), 1);
+        assert_eq!(p.trim_edge(id, false, -500), Some(0));
+        p.validate().unwrap();
+    }
+    #[test]
+    fn trim_ripples_neighbors_and_undo_restores_original_cut() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let before = p.clone();
+        let id = p.clips[1].id;
+        assert_eq!(p.trim_edge(id, false, 30), Some(30));
+        assert_eq!(p.at(230), Some((2, 230)));
+        assert_eq!(p.clips[2].source_in, 200);
+        let mut h = History::default();
+        h.record(before.clone(), &p);
+        h.undo(&mut p);
+        assert_eq!(p, before);
+    }
+    #[test]
+    fn project_round_trip() {
+        let p = project();
+        let data = serde_json::to_vec(&p).unwrap();
+        let mut loaded: Project = serde_json::from_slice(&data).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(p, loaded);
+    }
+}
