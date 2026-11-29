@@ -1,0 +1,17 @@
+/target/
+/dist/
+/.build/
+*.minicut
+.DS_Store
+
+
+# Local media experiments and downloaded originals
+/noise-reduction-comparison/
+/generated_images/
+/DAEDAL Film and Mono Pack/
+/DAEDAL_Film_and_Mono_Pack.zip
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
