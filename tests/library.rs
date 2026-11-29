@@ -1,0 +1,195 @@
+use minicut::{
+    media::{self, JobControl},
+    model::{Project, IMAGE},
+    render::Plan,
+    tracks::{Item, Kind},
+};
+use std::{fs, io::Read, path::PathBuf, process::Command, process::Stdio};
+
+fn ffmpeg(args: &[&str]) {
+    let out = Command::new(media::tool("ffmpeg"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+fn first_frame(plan: &Plan) -> Vec<u8> {
+    let mut command = plan.video_commands(1).unwrap().remove(0);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut rgb = vec![0; plan.width * plan.height * 3];
+    child.stdout.take().unwrap().read_exact(&mut rgb).unwrap();
+    let _ = child.wait();
+    rgb
+}
+/// The pixel at the frame's center.
+fn center(plan: &Plan, rgb: &[u8]) -> [f32; 3] {
+    let i = (plan.height / 2 * plan.width + plan.width / 2) * 3;
+    [rgb[i] as f32, rgb[i + 1] as f32, rgb[i + 2] as f32]
+}
+fn mean(rgb: &[u8]) -> [f32; 3] {
+    let n = (rgb.len() / 3) as f32;
+    let mut m = [0.0; 3];
+    for px in rgb.chunks(3) {
+        for c in 0..3 {
+            m[c] += px[c] as f32 / n;
+        }
+    }
+    m
+}
+
+/// Images and sound files import into the library and play from the main and optional tracks.
+#[test]
+fn images_and_audio_import_and_play_on_any_track() {
+    media::check_tools().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".build/test-media/library");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    std::env::set_var("MINICUT_CACHE_DIR", root.join("cache"));
+    let video = root.join("blue.mov");
+    let image = root.join("red.png");
+    let sound = root.join("tone.wav");
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=640x360:r=30:d=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=300:sample_rate=48000:duration=2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-shortest",
+        video.to_str().unwrap(),
+    ]);
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=1600x1200",
+        "-frames:v",
+        "1",
+        image.to_str().unwrap(),
+    ]);
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=3",
+        sound.to_str().unwrap(),
+    ]);
+    let control = JobControl::default();
+    assert_eq!(media::kind_of(&image), media::Kind::Image);
+    assert_eq!(media::kind_of(&sound), media::Kind::Audio);
+    let mut project = Project::default();
+    let mut ids = Vec::new();
+    for path in [&video, &image, &sound] {
+        let mut m = media::import_any(path, &control).unwrap();
+        m.id = project.alloc_id();
+        ids.push(m.id);
+        project.media.push(m);
+    }
+    let (v, i, a) = (ids[0], ids[1], ids[2]);
+    let picture = project.media(i).unwrap();
+    assert!(picture.is_image() && !picture.has_audio);
+    // The 4:3 picture's proxy fits 1280×720.
+    assert_eq!((picture.width, picture.height), (960, 720));
+    assert!(project.media(a).unwrap().audio_only());
+    // Main track: the video, then the image (a 5 s still), then the sound file.
+    project.insert_clip(v, i64::MAX).unwrap();
+    project.insert_clip(i, i64::MAX).unwrap();
+    project.insert_clip(a, i64::MAX).unwrap();
+    assert!(project.clips[1].still && project.clips[1].duration == IMAGE);
+    assert!(project.validate().is_ok());
+    // The frame size follows the first picture (the 640×360 video).
+    let blue = first_frame(&Plan::at(&project, 10).unwrap());
+    assert!(mean(&blue)[2] > 200.0);
+    // The image holds red for its whole length (pillarboxed: it is 4:3), without sound.
+    let start = project.clips[0].duration;
+    for t in [start, start + IMAGE - 1] {
+        let plan = Plan::at(&project, t).unwrap();
+        let red = center(&plan, &first_frame(&plan));
+        assert!(red[0] > 200.0 && red[2] < 40.0, "{red:?} at {t}");
+    }
+    assert!(Plan::at(&project, start)
+        .unwrap()
+        .render_audio()
+        .unwrap()
+        .iter()
+        .all(|s| s.abs() < 1e-6));
+    // The sound file shows black, with its sound.
+    let tail = start + IMAGE + 5;
+    let plan = Plan::at(&project, tail).unwrap();
+    assert!(mean(&first_frame(&plan)).iter().all(|c| *c < 5.0));
+    assert!(plan.render_audio().unwrap().iter().any(|s| s.abs() > 0.05));
+    // The image on the top track covers the video.
+    let item_id = project.alloc_id();
+    project.tracks.items.push(Item {
+        id: item_id,
+        kind: Kind::Broll,
+        start: 0,
+        duration: 30,
+        source_in: 0,
+        media: Some(i),
+        text: String::new(),
+        typography: Default::default(),
+        effects: Default::default(),
+    });
+    let item = project.tracks.items[0].clone();
+    project.tracks.validate_item(&project, &item).unwrap();
+    let plan = Plan::at(&project, 10).unwrap();
+    let covered = center(&plan, &first_frame(&plan));
+    assert!(covered[0] > 200.0 && covered[2] < 40.0, "{covered:?}");
+    // The top-track item's own settings apply to it: darker with exposure −2.
+    project.tracks.items[0].effects.exposure = -2.0;
+    let plan = Plan::at(&project, 10).unwrap();
+    let darker = center(&plan, &first_frame(&plan));
+    assert!(darker[0] < covered[0] - 80.0, "{darker:?}");
+    // A music item's own volume applies to its sound.
+    let music = project.alloc_id();
+    project.tracks.items.push(Item {
+        id: music,
+        kind: Kind::Audio,
+        start: 40,
+        duration: 30,
+        source_in: 0,
+        media: Some(a),
+        text: String::new(),
+        typography: Default::default(),
+        effects: Default::default(),
+    });
+    let level = |p: &Project| {
+        let s = Plan::at(p, 45).unwrap().render_audio().unwrap();
+        (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt()
+    };
+    // Only the music item is measured: the video's own sound is muted.
+    project.clips[0].effects.volume_db = -60.0;
+    let loud = level(&project);
+    project.tracks.items[1].effects.volume_db = -30.0;
+    project.tracks.items[1].effects.limiter = false;
+    let quiet = level(&project);
+    assert!(quiet < loud / 5.0, "{loud} -> {quiet}");
+}
