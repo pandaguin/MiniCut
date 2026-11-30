@@ -136,15 +136,19 @@ impl MiniCut {
                 let custom = theme::parse_hex(&self.settings.custom);
                 let size = 30.0;
                 let count = ACCENTS.len() + 1;
-                let step = (width - size) / (count - 1) as f32;
+                // Inset so the ring around the chosen swatch (4 points outside it) isn't clipped.
+                let inset = 6.0;
+                let step = (width - size - 2.0 * inset) / (count - 1) as f32;
                 let (row, _) = ui.allocate_exact_size(Vec2::new(width, size + 8.0), Sense::hover());
                 for i in 0..count {
                     let (name, color) = match ACCENTS.get(i) {
                         Some((name, color)) => (*name, Some(*color)),
                         None => (CUSTOM, custom),
                     };
-                    let center =
-                        Pos2::new(row.left() + size / 2.0 + i as f32 * step, row.center().y);
+                    let center = Pos2::new(
+                        row.left() + inset + size / 2.0 + i as f32 * step,
+                        row.center().y,
+                    );
                     let hit = Rect::from_center_size(center, Vec2::splat(size + 6.0));
                     let r = ui.interact(hit, ui.id().with(("accent", i)), Sense::click());
                     let on = self.settings.accent == name;

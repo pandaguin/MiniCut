@@ -2436,7 +2436,11 @@ impl MiniCut {
                                         theme::c(Color32::from_gray(225)),
                                     );
                                 }
-                                p.text(
+                                // Only the name shares its line with ⋯; the detail line uses the
+                                // card's full width.
+                                let detail =
+                                    Rect::from_min_max(text.min, rect.max - Vec2::new(10.0, 6.0));
+                                ui.painter().with_clip_rect(detail).text(
                                     text.left_top() + Vec2::new(0.0, 19.0),
                                     Align2::LEFT_TOP,
                                     &card.detail,
