@@ -2,7 +2,7 @@
 //!
 //! The interface is designed in dark colors. Every interface color passes through [`c`], which
 //! re-tints the accent family (the sage greens) to the chosen accent, and in light mode turns
-//! dark into light: deep backgrounds become warm off-whites, light text becomes dark.
+//! dark into light: deep backgrounds become cool off-whites, light text becomes dark.
 use eframe::egui::{self, Color32, Stroke};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -162,6 +162,10 @@ fn from_hsl(h: f32, s: f32, l: f32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(byte(r), byte(g), byte(b), a)
 }
 
+/// The tint of light mode's neutrals: a cool slate blue, kept faint.
+const LIGHT_HUE: f32 = 215.;
+const LIGHT_SATURATION: f32 = 0.16;
+
 /// An interface color, designed for dark mode with the sage accent, in the current look.
 pub fn c(color: Color32) -> Color32 {
     convert(color, light(), accent_choice())
@@ -189,10 +193,10 @@ pub fn convert(color: Color32, light: bool, accent: Color32) -> Color32 {
     }
     if light {
         if s < 0.12 {
-            // Neutrals become warm greys and off-whites rather than cold white.
+            // Neutrals become cool off-whites and slate greys rather than plain white.
             l = (1.04 - 1.023 * l).clamp(0., 1.);
-            h = 40.;
-            s = 0.22;
+            h = LIGHT_HUE;
+            s = LIGHT_SATURATION;
         } else {
             // Colors keep some brightness: bright accents become mid tones that read on
             // off-white, dark tinted fills become pale tints.
@@ -204,6 +208,19 @@ pub fn convert(color: Color32, light: bool, accent: Color32) -> Color32 {
 
 pub fn bg() -> Color32 {
     c(Color32::from_rgb(21, 23, 24))
+}
+/// Behind the panels: the title bar and the gaps between panels. Black in dark mode; in light
+/// mode a cool tone a step deeper than the panels, so they sit on it like cards.
+pub fn backdrop() -> Color32 {
+    backdrop_in(light())
+}
+/// [`backdrop`] in a given look.
+pub fn backdrop_in(light: bool) -> Color32 {
+    if light {
+        from_hsl(LIGHT_HUE, LIGHT_SATURATION, 0.86, 255)
+    } else {
+        Color32::BLACK
+    }
 }
 pub fn panel() -> Color32 {
     c(Color32::from_rgb(27, 29, 30))
@@ -316,7 +333,7 @@ pub fn apply(ctx: &egui::Context) {
 mod tests {
     use super::*;
     #[test]
-    fn dark_sage_is_unchanged_and_light_mode_inverts_to_warm_off_white() {
+    fn dark_sage_is_unchanged_and_light_mode_inverts_to_cool_off_white() {
         set(false, SAGE);
         assert_eq!(
             c(Color32::from_rgb(21, 23, 24)),
@@ -326,7 +343,7 @@ mod tests {
         assert_eq!(accent(), ACCENTS[2].1);
         set(true, SAGE);
         let bg = bg();
-        assert!(bg.r() > 235 && bg.r() >= bg.b(), "{bg:?}");
+        assert!(bg.r() > 235 && bg.b() >= bg.r(), "{bg:?}");
         let text = c(Color32::from_gray(225));
         assert!(text.r() < 60, "{text:?}");
         set(false, SAGE);

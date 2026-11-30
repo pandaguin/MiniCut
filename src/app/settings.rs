@@ -119,7 +119,7 @@ impl MiniCut {
                         });
                         let tip = match mode {
                             Appearance::System => "Follow macOS: light by day, dark by night",
-                            Appearance::Light => "Warm off-white panels",
+                            Appearance::Light => "Cool off-white panels",
                             Appearance::Dark => "Deep grey panels",
                         };
                         if r.on_hover_text(tip).clicked() {
@@ -281,7 +281,12 @@ fn caps(ui: &mut egui::Ui, text: &str) {
 /// A tiny MiniCut window in a given look: media sidebar, preview, timeline with a clip.
 fn mini_window(p: &egui::Painter, rect: Rect, light: bool, accent: Color32) {
     let k = |c: Color32| convert(c, light, accent);
-    p.rect_filled(rect, 9, k(Color32::from_rgb(21, 23, 24)));
+    let frame = if light {
+        theme::backdrop_in(true)
+    } else {
+        k(Color32::from_rgb(21, 23, 24))
+    };
+    p.rect_filled(rect, 9, frame);
     let inner = rect.shrink(7.0);
     let side = Rect::from_min_size(inner.min, Vec2::new(inner.width() * 0.24, inner.height()));
     p.rect_filled(side, 4, k(Color32::from_rgb(27, 29, 30)));

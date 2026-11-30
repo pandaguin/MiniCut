@@ -1891,7 +1891,7 @@ impl MiniCut {
             .exact_height(30.0)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::c(Color32::BLACK))
+                    .fill(theme::backdrop())
                     .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ctx, |ui| {
@@ -4854,6 +4854,15 @@ fn control_row(
 }
 
 impl eframe::App for MiniCut {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        // The gaps between the panels.
+        if theme::light() {
+            theme::backdrop().to_normalized_gamma_f32()
+        } else {
+            // eframe's own default, which the dark design was made on.
+            Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.follow_theme(ctx);
         if self.gesture.is_some() && !ctx.input(|i| i.focused) {
