@@ -108,7 +108,7 @@ Export (⌘E) to **MP4** (H.264, ready for YouTube), **MP3** or **WAV**: the who
 ### Projects and settings
 
 - **Home** shows all your projects with a thumbnail. Every project has its own file and saves automatically; the **⋯** menu on each card renames, duplicates or deletes it.
-- **Settings** (⌘,) switches between **light, dark or system** appearance and lets you pick an **accent color** from eight presets or any hex code.
+- **Settings** (⌘,) switches between **light, dark or system** appearance and lets you pick an **accent color** from eight presets or any hex code. The default is Lavender, the light purple of the app icon.
 
 ![Home with project cards](docs/screenshots/home.jpg)
 

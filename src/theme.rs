@@ -51,6 +51,8 @@ pub fn hex(color: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
 }
 
+/// The accent until one is chosen: Lavender, the light purple of the app icon.
+pub const DEFAULT_ACCENT: Color32 = ACCENTS[3].1;
 /// The color the interface was designed around.
 pub const SAGE: Color32 = Color32::from_rgb(190, 215, 179);
 
@@ -67,8 +69,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
-            accent: "Sage".into(),
-            custom: "#BED7B3".into(),
+            // The light purple of the app icon.
+            accent: "Lavender".into(),
+            custom: "#C0B4F0".into(),
         }
     }
 }
@@ -90,12 +93,12 @@ impl Settings {
     }
     pub fn accent_color(&self) -> Color32 {
         if self.accent == CUSTOM {
-            return parse_hex(&self.custom).unwrap_or(SAGE);
+            return parse_hex(&self.custom).unwrap_or(DEFAULT_ACCENT);
         }
         ACCENTS
             .iter()
             .find(|(n, _)| *n == self.accent)
-            .map_or(SAGE, |(_, c)| *c)
+            .map_or(DEFAULT_ACCENT, |(_, c)| *c)
     }
     /// Whether the interface is light now, given the system's appearance.
     pub fn is_light(&self, system: Option<egui::Theme>) -> bool {
@@ -108,7 +111,7 @@ impl Settings {
 }
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-static ACCENT: AtomicU32 = AtomicU32::new(0xBED7B3);
+static ACCENT: AtomicU32 = AtomicU32::new(0xC0B4F0); // DEFAULT_ACCENT
 
 /// Makes `light` and `accent` the current look. Returns true when it changed.
 pub fn set(light: bool, accent: Color32) -> bool {
@@ -347,6 +350,18 @@ mod tests {
         let text = c(Color32::from_gray(225));
         assert!(text.r() < 60, "{text:?}");
         set(false, SAGE);
+    }
+    #[test]
+    fn lavender_is_the_default_accent() {
+        let settings = Settings::default();
+        assert_eq!(settings.accent, "Lavender");
+        assert_eq!(settings.accent_color(), Color32::from_rgb(192, 180, 240));
+        assert_eq!(parse_hex(&settings.custom), Some(DEFAULT_ACCENT));
+        let unknown = Settings {
+            accent: "Teal".into(),
+            ..Settings::default()
+        };
+        assert_eq!(unknown.accent_color(), DEFAULT_ACCENT);
     }
     #[test]
     fn hex_codes_parse_long_and_short() {
