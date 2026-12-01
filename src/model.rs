@@ -300,6 +300,18 @@ pub struct Project {
     pub next_id: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<std::sync::Arc<crate::lut::Cube>>,
+    /// The frame's shape for preview and export. Original (and Free, the stored default)
+    /// keeps the first clip's own shape.
+    #[serde(default, skip_serializing_if = "keeps_source_shape")]
+    pub aspect: crate::transform::Aspect,
+}
+/// Rounded to an even number of pixels, at least 2.
+fn even(v: f32) -> u32 {
+    ((v / 2.0).round() as u32 * 2).max(2)
+}
+fn keeps_source_shape(aspect: &crate::transform::Aspect) -> bool {
+    use crate::transform::Aspect;
+    matches!(aspect, Aspect::Free | Aspect::Original)
 }
 impl Default for Project {
     fn default() -> Self {
@@ -311,6 +323,7 @@ impl Default for Project {
             clips: vec![],
             next_id: 1,
             looks: vec![],
+            aspect: Default::default(),
         }
     }
 }
@@ -368,6 +381,38 @@ impl Project {
         Some(id)
     }
     /// Half-open timeline intervals: an exact cut belongs to the clip on its right.
+    /// Width / height of the frame, for a first picture of shape `source`.
+    pub fn frame_ratio(&self, source: f32) -> f32 {
+        self.aspect.ratio(source).unwrap_or(source)
+    }
+    /// The frame for a first picture of `source` size: the same short side, in the
+    /// project's shape. Sizes are even, as video encoders need.
+    pub fn frame_size(&self, source: (u32, u32)) -> (u32, u32) {
+        if keeps_source_shape(&self.aspect) {
+            return source;
+        }
+        let ratio = self.frame_ratio(source.0 as f32 / source.1.max(1) as f32);
+        let short = source.0.min(source.1) as f32;
+        let (w, h) = if ratio >= 1.0 {
+            (short * ratio, short)
+        } else {
+            (short, short / ratio)
+        };
+        (even(w), even(h))
+    }
+    /// The largest frame of the project's shape that fits in `bounds` (the preview's limit).
+    pub fn frame_within(&self, bounds: (u32, u32)) -> (u32, u32) {
+        if keeps_source_shape(&self.aspect) {
+            return bounds;
+        }
+        let (bw, bh) = (bounds.0 as f32, bounds.1.max(1) as f32);
+        let ratio = self.frame_ratio(bw / bh);
+        if ratio >= bw / bh {
+            (even(bw), even(bw / ratio))
+        } else {
+            (even(bh * ratio), even(bh))
+        }
+    }
     pub fn at(&self, time: Tick) -> Option<(usize, Tick)> {
         if time < 0 {
             return None;
@@ -539,6 +584,13 @@ impl Project {
         }
         let (_, start) = self.at(time - 1)?;
         self.delete_range(start, time).then_some(start)
+    }
+    /// X, the mirror of C: removes the portion from the playhead to the end of the clip under
+    /// it, and the clips after it ripple left. The playhead stays where it was.
+    pub fn cut_after(&mut self, time: Tick) -> Option<Tick> {
+        let (index, start) = self.at(time)?;
+        let end = start + self.clips[index].duration;
+        self.delete_range(time, end).then_some(time)
     }
     pub fn delete_clips(&mut self, ids: &HashSet<u64>) -> Option<Tick> {
         let joins: std::collections::HashMap<_, _> = self
@@ -970,6 +1022,67 @@ mod tests {
         assert_eq!(p.clips[0].source_in, 150);
         assert_eq!(p.cut_before(p.duration()), Some(50));
         assert_eq!(p.duration(), 50);
+        p.validate().unwrap();
+    }
+    #[test]
+    fn the_frame_shape_keeps_the_short_side_and_fits_the_preview() {
+        use crate::transform::Aspect;
+        let mut p = project();
+        // Original (stored as Free) keeps the source.
+        assert_eq!(p.frame_size((1920, 1080)), (1920, 1080));
+        assert_eq!(p.frame_within((1280, 720)), (1280, 720));
+        p.aspect = Aspect::Original;
+        assert_eq!(p.frame_size((1920, 1080)), (1920, 1080));
+        p.aspect = Aspect::Vertical;
+        assert_eq!(p.frame_size((1920, 1080)), (1080, 1920));
+        assert_eq!(p.frame_within((1280, 720)), (406, 720));
+        p.aspect = Aspect::Square;
+        assert_eq!(p.frame_size((1920, 1080)), (1080, 1080));
+        assert_eq!(p.frame_within((1280, 720)), (720, 720));
+        p.aspect = Aspect::Portrait;
+        assert_eq!(p.frame_size((1920, 1080)), (1080, 1350));
+        p.aspect = Aspect::Standard;
+        assert_eq!(p.frame_size((1920, 1080)), (1440, 1080));
+        assert_eq!(p.frame_within((1280, 720)), (960, 720));
+        // A vertical source made wide keeps its short side too.
+        p.aspect = Aspect::Wide;
+        assert_eq!(p.frame_size((1080, 1920)), (1920, 1080));
+        assert_eq!(p.frame_within((406, 720)), (406, 228));
+        // The default is not written to the project file; a chosen shape is.
+        let saved = |p: &Project| serde_json::to_value(p).unwrap().get("aspect").cloned();
+        assert_eq!(saved(&p), Some(serde_json::json!("Wide")));
+        p.aspect = Aspect::Free;
+        assert_eq!(saved(&p), None);
+        let plan = crate::render::Plan::at(&p, 0).unwrap();
+        assert_eq!((plan.width, plan.height), (1280, 720));
+        p.aspect = Aspect::Vertical;
+        let plan = crate::render::Plan::at(&p, 0).unwrap();
+        assert_eq!((plan.width, plan.height), (406, 720));
+    }
+    #[test]
+    fn x_removes_only_the_segment_after_the_header() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        assert_eq!(p.cut_after(p.duration()), None);
+        assert_eq!(p.cut_after(150), Some(150));
+        assert_eq!(
+            p.clips
+                .iter()
+                .map(|c| (c.source_in, c.duration))
+                .collect::<Vec<_>>(),
+            vec![(0, 100), (100, 50), (200, 100)]
+        );
+        assert_eq!(p.cut_after(100), Some(100)); // At an existing cut, remove the clip after it.
+        assert_eq!(
+            p.clips
+                .iter()
+                .map(|c| (c.source_in, c.duration))
+                .collect::<Vec<_>>(),
+            vec![(0, 100), (200, 100)]
+        );
+        assert_eq!(p.cut_after(0), Some(0));
+        assert_eq!(p.duration(), 100);
         p.validate().unwrap();
     }
     #[test]

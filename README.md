@@ -78,6 +78,8 @@ The **Video** panel has six tabs:
 | **Stabilize** | Smooths camera shake at three strengths |
 | **Transitions** | Fades from and to black, and crossfades between clips |
 
+The shape button at the bottom right of the preview sets the frame for the whole project: **Original** (the first clip's shape), **16:9**, **4:3**, **1:1**, **9:16** for phones, or **4:5**. Preview and export follow it, keeping the source's short side, so a 1080p project in 9:16 exports at 1080×1920.
+
 <p align="center">
   <img src="docs/screenshots/styles.jpg" width="40%" alt="Styles tab with film look thumbnails">
   <img src="docs/screenshots/transform.jpg" width="40%" alt="Transform tab with crop and aspect ratio">
@@ -178,6 +180,7 @@ Every deletion ripples: the clips after it move up to close the gap. Splits keep
 | ⌘ click | Split where you click |
 | ⌘ drag | Split at both edges of the box |
 | C | Cut at the playhead and remove the segment before it |
+| X | Cut at the playhead and remove the segment after it |
 | ⌥ click | Remove the clicked clip's part before that point |
 | ⌥ drag | Remove the boxed time across all clips |
 | Delete | Remove the selected clips and close the gaps |
@@ -281,10 +284,12 @@ The Video panel has Adjust, Styles, Color, Transform, Stabilize and Transitions.
 | Drag a side bar | Crop that side |
 | Drag a color wheel | Tint toward that color |
 | Double-click a wheel | Reset it |
+| Shape button under the preview | Frame: Original, 16:9, 4:3, 1:1, 9:16 or 4:5 |
 
 **Tips**
 
-- Fill zooms a vertical or 4:3 video until it covers a 16:9 frame.
+- The frame shape applies to the preview and the export. Clips of another shape get black bars until you Fill them.
+- Fill zooms a picture until it covers the frame, such as a 16:9 video in a 9:16 frame.
 - Styles thumbnails preview each look on a frame from the selected clip.
 
 ### Sound

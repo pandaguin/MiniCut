@@ -5,8 +5,8 @@
 <key>CFBundleDisplayName</key><string>MiniCut</string>
 <key>CFBundleExecutable</key><string>MiniCut</string>
 <key>CFBundleIdentifier</key><string>com.quirkygames.minicut</string>
-<key>CFBundleVersion</key><string>41</string>
-<key>CFBundleShortVersionString</key><string>0.24.3</string>
+<key>CFBundleVersion</key><string>42</string>
+<key>CFBundleShortVersionString</key><string>0.24.4</string>
 <key>CFBundleIconFile</key><string>MiniCut.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>

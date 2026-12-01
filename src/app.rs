@@ -173,6 +173,8 @@ pub struct MiniCut {
     project_path: Option<PathBuf>,
     /// The floating control pad opened from the app icon.
     pad: bool,
+    /// The frame shape menu under the preview is open.
+    aspect_menu: bool,
     /// The library: selected item, kind filter (0 all), the item being dragged, and the ↘
     /// menu's track choice.
     library_selected: Option<u64>,
@@ -315,6 +317,7 @@ impl MiniCut {
             history: History::default(),
             project_path,
             pad: false,
+            aspect_menu: false,
             library_selected: None,
             library_filter: 0,
             media_drag: None,
@@ -1525,6 +1528,14 @@ impl MiniCut {
             self.changed(before);
         }
     }
+    fn cut_after(&mut self) {
+        let before = self.project.clone();
+        if let Some(time) = self.project.cut_after(self.playhead) {
+            self.selection.set(None);
+            self.seek(time, Duration::ZERO);
+            self.changed(before);
+        }
+    }
     /// F: holds the frame under the playhead for 1.5 s; the clip continues after it.
     fn add_still(&mut self) {
         let before = self.project.clone();
@@ -1583,6 +1594,7 @@ impl MiniCut {
                 Key::Z if mods.command => self.history(mods.shift),
                 Key::S if !mods.any() => self.split(self.playhead),
                 Key::C if !mods.any() => self.cut_before(),
+                Key::X if !mods.any() => self.cut_after(),
                 Key::F if !mods.any() => self.add_still(),
                 Key::D if !mods.any() => self.split_item(),
                 Key::A if !mods.any() => self.layers.automation = !self.layers.automation,
@@ -1648,6 +1660,139 @@ fn icon(ui: &mut egui::Ui, text: &str, tooltip: &str) -> egui::Response {
     response.on_hover_text(tooltip)
 }
 /// Draws one of MiniCut's line icons around `center`, `scale` times its 28-point size.
+/// The floating panel behind the control pad and the frame shape menu: raised on a soft shadow.
+fn floating_panel(p: &egui::Painter, frame: Rect) {
+    p.add(
+        egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        }
+        .as_shape(frame, 12),
+    );
+    p.rect_filled(frame, 12, theme::c(Color32::from_rgb(33, 36, 37)));
+    p.rect_stroke(
+        frame,
+        12,
+        Stroke::new(1.0_f32, theme::c(Color32::from_rgb(55, 59, 60))),
+        StrokeKind::Inside,
+    );
+}
+/// A square button of a floating panel with its label at the bottom; `on` marks the current
+/// choice. Returns the click response and the color for the icon the caller draws above.
+fn pad_tile(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    on: bool,
+) -> (egui::Response, Color32) {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, ui.id().with(label), sense);
+    let hot = enabled && response.hovered();
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        9,
+        if hot || on {
+            theme::c(Color32::from_rgb(47, 56, 46))
+        } else {
+            theme::c(Color32::from_rgb(40, 43, 44))
+        },
+    );
+    p.rect_stroke(
+        rect,
+        9,
+        Stroke::new(
+            1.0_f32,
+            if on {
+                accent()
+            } else if hot {
+                theme::c(Color32::from_rgb(104, 127, 96))
+            } else {
+                theme::c(Color32::from_rgb(52, 56, 57))
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    p.text(
+        rect.center_bottom() - Vec2::new(0.0, 11.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
+        if !enabled {
+            theme::c(Color32::from_gray(80))
+        } else if on {
+            accent()
+        } else {
+            muted()
+        },
+    );
+    let color = if !enabled {
+        theme::c(Color32::from_gray(80))
+    } else if hot || on {
+        accent()
+    } else {
+        theme::c(Color32::from_gray(200))
+    };
+    (response, color)
+}
+/// A frame shape: its outline at the shape's proportions within `bounds`. Original, the
+/// first clip's own shape, is drawn as corner marks.
+fn aspect_icon(
+    p: &egui::Painter,
+    center: Pos2,
+    bounds: Vec2,
+    aspect: Aspect,
+    source: f32,
+    color: Color32,
+) {
+    let ratio = aspect.ratio(source).unwrap_or(source);
+    let size = if ratio >= bounds.x / bounds.y {
+        Vec2::new(bounds.x, bounds.x / ratio)
+    } else {
+        Vec2::new(bounds.y * ratio, bounds.y)
+    };
+    let r = Rect::from_center_size(center, size);
+    let stroke = Stroke::new(1.5_f32, color);
+    if matches!(aspect, Aspect::Original | Aspect::Free) {
+        let k = (size.min_elem() * 0.34).max(3.0);
+        for (corner, dx, dy) in [
+            (r.left_top(), 1.0, 1.0),
+            (r.right_top(), -1.0, 1.0),
+            (r.left_bottom(), 1.0, -1.0),
+            (r.right_bottom(), -1.0, -1.0),
+        ] {
+            p.add(egui::Shape::line(
+                vec![
+                    corner + Vec2::new(dx * k, 0.0),
+                    corner,
+                    corner + Vec2::new(0.0, dy * k),
+                ],
+                stroke,
+            ));
+        }
+    } else {
+        p.rect_stroke(r, 2.5, stroke, StrokeKind::Inside);
+    }
+}
+/// Frame shapes in the preview's menu, with what each is for.
+const FRAME_SHAPES: [(Aspect, &str); 6] = [
+    (Aspect::Original, "The first clip's own shape"),
+    (Aspect::Wide, "Widescreen, for most screens and video sites"),
+    (Aspect::Standard, "Classic TV and older cameras"),
+    (Aspect::Square, "Square posts"),
+    (
+        Aspect::Vertical,
+        "Vertical video for phones: stories and shorts",
+    ),
+    (Aspect::Portrait, "Tall posts for photo feeds"),
+];
 fn draw_icon(painter: &egui::Painter, center: Pos2, scale: f32, text: &str, color: Color32) {
     let point = |x: f32, y: f32| center + Vec2::new(x, y) * scale;
     let stroke = Stroke::new(1.5_f32 * scale.sqrt(), color);
@@ -2088,80 +2233,20 @@ impl MiniCut {
             .show(ui.ctx(), |ui| {
                 let at = ui.max_rect().min;
                 let frame = Rect::from_min_size(at, size);
-                let p = ui.painter();
-                p.add(
-                    egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(110),
-                    }
-                    .as_shape(frame, 12),
-                );
-                p.rect_filled(frame, 12, theme::c(Color32::from_rgb(33, 36, 37)));
-                p.rect_stroke(
-                    frame,
-                    12,
-                    Stroke::new(1.0_f32, theme::c(Color32::from_rgb(55, 59, 60))),
-                    StrokeKind::Inside,
-                );
+                floating_panel(ui.painter(), frame);
                 for (i, (glyph, label, hint, enabled)) in buttons.into_iter().enumerate() {
                     let (row, col) = (i / 3, i % 3);
                     let min = at
                         + Vec2::splat(margin)
                         + Vec2::new(col as f32 * (cell.x + gap), row as f32 * (cell.y + gap));
                     let rect = Rect::from_min_size(min, cell);
-                    let response = ui.interact(
-                        rect,
-                        ui.id().with(label),
-                        if enabled {
-                            Sense::click()
-                        } else {
-                            Sense::hover()
-                        },
-                    );
-                    let hot = enabled && response.hovered();
-                    let p = ui.painter();
-                    p.rect_filled(
-                        rect,
-                        9,
-                        if hot {
-                            theme::c(Color32::from_rgb(47, 56, 46))
-                        } else {
-                            theme::c(Color32::from_rgb(40, 43, 44))
-                        },
-                    );
-                    p.rect_stroke(
-                        rect,
-                        9,
-                        Stroke::new(
-                            1.0_f32,
-                            if hot {
-                                theme::c(Color32::from_rgb(104, 127, 96))
-                            } else {
-                                theme::c(Color32::from_rgb(52, 56, 57))
-                            },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    let color = if !enabled {
-                        theme::c(Color32::from_gray(80))
-                    } else if hot {
-                        accent()
-                    } else {
-                        theme::c(Color32::from_gray(200))
-                    };
-                    draw_icon(p, rect.center() - Vec2::new(0.0, 8.0), 1.15, glyph, color);
-                    p.text(
-                        rect.center_bottom() - Vec2::new(0.0, 11.0),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(10.0),
-                        if enabled {
-                            muted()
-                        } else {
-                            theme::c(Color32::from_gray(80))
-                        },
+                    let (response, color) = pad_tile(ui, rect, label, enabled, false);
+                    draw_icon(
+                        ui.painter(),
+                        rect.center() - Vec2::new(0.0, 8.0),
+                        1.15,
+                        glyph,
+                        color,
                     );
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| {
@@ -3691,7 +3776,7 @@ impl MiniCut {
                 if reset_transitions {changed|=minicut::transitions::reset(&mut self.project,&ids,audio);}
                 if fill {
                     // Each selected clip fills by its own shape.
-                    let canvas=self.project.clips.first().and_then(|c|self.project.media(c.media_id)).map(|m|m.width as f32/m.height.max(1) as f32).unwrap_or(16.0/9.0);
+                    let canvas=self.project.frame_ratio(self.project.clips.first().and_then(|c|self.project.media(c.media_id)).map(|m|m.width as f32/m.height.max(1) as f32).unwrap_or(16.0/9.0));
                     let aspects:std::collections::HashMap<u64,f32>=self.project.media.iter().map(|m|(m.id,m.width as f32/m.height.max(1) as f32)).collect();
                     for clip in self.project.clips.iter_mut().filter(|c|ids.contains(&c.id)) {
                         let old=clip.effects.transform;
@@ -3775,6 +3860,8 @@ impl MiniCut {
                             .color(accent()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.aspect_button(ui);
+                        ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(timecode(self.project.duration()))
                                 .monospace()
@@ -3845,6 +3932,119 @@ impl MiniCut {
                     });
                 });
             });
+    }
+    /// The frame shape button at the bottom right of the preview, and its menu of shapes.
+    fn aspect_button(&mut self, ui: &mut egui::Ui) {
+        let source = self
+            .project
+            .clips
+            .iter()
+            .filter_map(|c| self.project.media(c.media_id))
+            .find(|m| !m.audio_only())
+            .map_or(16.0 / 9.0, |m| m.width as f32 / m.height.max(1) as f32);
+        let current = match self.project.aspect {
+            Aspect::Free => Aspect::Original,
+            aspect => aspect,
+        };
+        let font = FontId::proportional(11.5);
+        let label = current.label();
+        let text = ui
+            .painter()
+            .layout_no_wrap(label.into(), font.clone(), Color32::WHITE)
+            .size()
+            .x;
+        let (button, response) =
+            ui.allocate_exact_size(Vec2::new(text + 36.0, 24.0), Sense::click());
+        let hot = response.hovered() || self.aspect_menu;
+        let p = ui.painter();
+        if hot {
+            p.rect_filled(button, 7, theme::c(Color32::from_rgb(43, 51, 43)));
+        }
+        let color = if hot { accent() } else { muted() };
+        let icon = Pos2::new(button.left() + 15.0, button.center().y);
+        aspect_icon(p, icon, Vec2::new(15.0, 12.0), current, source, color);
+        p.text(
+            Pos2::new(button.left() + 27.0, button.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("test-aspect-button"), button));
+        if response
+            .on_hover_text("Frame shape for the preview and export")
+            .clicked()
+        {
+            self.aspect_menu = !self.aspect_menu;
+        }
+        if !self.aspect_menu {
+            return;
+        }
+        // Two rows of three, floating above the button, right edges aligned.
+        let (cell, gap, margin) = (Vec2::new(64.0, 62.0), 8.0, 12.0);
+        let size =
+            Vec2::new(3.0 * cell.x + 2.0 * gap, 2.0 * cell.y + gap) + Vec2::splat(2.0 * margin);
+        let at = Pos2::new(button.right() - size.x, button.top() - 10.0 - size.y);
+        let mut chosen = None;
+        let area = egui::Area::new(ui.id().with("frame-shapes"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .constrain(false)
+            .show(ui.ctx(), |ui| {
+                let at = ui.max_rect().min;
+                let frame = Rect::from_min_size(at, size);
+                floating_panel(ui.painter(), frame);
+                for (i, (aspect, hint)) in FRAME_SHAPES.into_iter().enumerate() {
+                    let (row, col) = (i / 3, i % 3);
+                    let min = at
+                        + Vec2::splat(margin)
+                        + Vec2::new(col as f32 * (cell.x + gap), row as f32 * (cell.y + gap));
+                    let rect = Rect::from_min_size(min, cell);
+                    let (response, color) =
+                        pad_tile(ui, rect, aspect.label(), true, aspect == current);
+                    aspect_icon(
+                        ui.painter(),
+                        rect.center() - Vec2::new(0.0, 8.0),
+                        Vec2::new(26.0, 22.0),
+                        aspect,
+                        source,
+                        color,
+                    );
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new(format!("test-aspect-{}", aspect.label())),
+                            rect,
+                        )
+                    });
+                    if response.on_hover_text(hint).clicked() {
+                        chosen = Some(aspect);
+                    }
+                }
+                ui.allocate_rect(frame, Sense::hover());
+            });
+        // A click outside, or Escape, closes the menu.
+        let outside = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !button.contains(p))
+        });
+        if outside || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.aspect_menu = false;
+        }
+        if let Some(aspect) = chosen {
+            self.aspect_menu = false;
+            let before = self.project.clone();
+            // Original is stored as the default, so new and reset projects compare equal.
+            self.project.aspect = match aspect {
+                Aspect::Original => Aspect::Free,
+                aspect => aspect,
+            };
+            self.changed(before);
+        }
     }
     fn timeline(&mut self, ctx: &egui::Context) {
         if let Some(slide) = &self.slide {
@@ -4996,6 +5196,7 @@ mod timeline_tests {
             history: History::default(),
             project_path: None,
             pad: false,
+            aspect_menu: false,
             library_selected: None,
             library_filter: 0,
             media_drag: None,
@@ -5848,6 +6049,22 @@ mod timeline_tests {
             );
             draw(app, vec![mouse(at, false, none)]);
         };
+        // The frame shape button opens its menu; a shape applies, closes it and undoes.
+        click(&mut app, "test-aspect-button");
+        assert!(app.aspect_menu);
+        click(&mut app, "test-aspect-9:16");
+        assert!(!app.aspect_menu);
+        assert_eq!(app.project.aspect, Aspect::Vertical);
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project.aspect, Aspect::Free);
+        click(&mut app, "test-aspect-button");
+        click(&mut app, "test-aspect-Original");
+        assert!(!app.aspect_menu);
+        assert_eq!(app.project.aspect, Aspect::Free);
+        assert!(
+            !app.history.can_undo(),
+            "Original on an Original project changes nothing"
+        );
         let before = app.project.clone();
         app.project.clips[0].effects.brightness = 0.3;
         app.changed(before.clone());
@@ -6676,6 +6893,13 @@ mod timeline_tests {
         key(&ctx, &mut app, Key::C, none);
         assert_eq!(app.project.duration(), 135);
         assert_eq!(app.project.clips[0].source_in, 15);
+        key(&ctx, &mut app, Key::Z, command);
+        app.playhead = 15;
+        key(&ctx, &mut app, Key::X, none);
+        assert_eq!(app.project.duration(), 135);
+        assert_eq!(app.project.clips[0].duration, 15);
+        assert_eq!(app.project.clips[0].source_in, 0);
+        assert_eq!(app.playhead, 15);
         key(&ctx, &mut app, Key::Z, command);
         reset_view(&ctx, &mut app);
         let before = app.project.clone();

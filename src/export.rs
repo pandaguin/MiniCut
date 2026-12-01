@@ -229,8 +229,12 @@ fn picture_sources(project: &Project) -> HashSet<u64> {
         .collect()
 }
 
-/// Frame size of the first clip's source, in the same orientation as its proxy.
+/// Full-resolution frame size: the first clip's source size in the project's shape.
 pub fn source_size(project: &Project) -> Option<(u32, u32)> {
+    first_source_size(project).map(|size| project.frame_size(size))
+}
+/// Frame size of the first clip's source, in the same orientation as its proxy.
+fn first_source_size(project: &Project) -> Option<(u32, u32)> {
     // The first clip with a picture: audio files on the main track show black.
     let media = project
         .clips

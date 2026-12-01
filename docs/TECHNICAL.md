@@ -80,7 +80,7 @@ Import with **+ beside Media**, **⌘I**, or by dropping files into the window: 
 - **Click ↘** for a small menu: choose the **track** (Main, or Top for video and images, or Music for sound) and **where**: at the beginning, after the current clip (on the optional tracks: at the playhead), or at the end.
 - **Double-click** it to add it at the end of the main track.
 
-Images are still pictures of any length: on the main track an image becomes a 2-second still (trim its corners to change that), letterboxed like video; on the top track it covers the main picture for 2 seconds. A sound file on the main track plays its sound over a black picture. On the optional tracks an item fills the free space up to the next item or the end of the main track; if the spot is taken, it goes right after the item that is there (and after any items that follow back to back). The project's frame size comes from the first clip with a picture.
+Images are still pictures of any length: on the main track an image becomes a 2-second still (trim its corners to change that), letterboxed like video; on the top track it covers the main picture for 2 seconds. A sound file on the main track plays its sound over a black picture. On the optional tracks an item fills the free space up to the next item or the end of the main track; if the spot is taken, it goes right after the item that is there (and after any items that follow back to back). The project's frame size comes from the first clip with a picture, in the project's **frame shape** (the button at the bottom right of the preview): Original keeps that clip's shape; 16:9, 4:3, 1:1, 9:16 and 4:5 keep its short side and set the other (a 1080p project in 9:16 exports at 1080×1920; the preview fits the shape within the proxy's 1280×720). Clips of another shape are letterboxed, and Fill covers the frame. The shape is stored in the project (left out when Original) and is one undo step.
 
 | Input | Action |
 |---|---|
@@ -90,6 +90,7 @@ Images are still pictures of any length: on the main track an image becomes a 2-
 | Shift-click a segment | Add or remove it from the selection |
 | Command-A | Select all segments |
 | C | Cut at the playhead and ripple-delete the segment immediately before it |
+| X | Cut at the playhead and ripple-delete the segment immediately after it |
 | F | Hold the frame at the playhead for 1.5 s (a still), then continue from that frame |
 | D | Split the selected text, top-track or music item at the playhead (the main track is untouched) |
 | Drag a bottom corner | Trim or restore source footage; neighboring clips ripple |

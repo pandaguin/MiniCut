@@ -75,6 +75,8 @@ impl Plan {
             .filter_map(|c| project.media(c.media_id))
             .find(|m| !m.audio_only())
             .map_or((1280, 720), |m| (m.width, m.height));
+        // In the project's shape, within the proxy's size.
+        let canvas = project.frame_within(canvas);
         let input = |clip: &Clip, local| {
             Some(Input {
                 media: project.media(clip.media_id)?.clone(),
