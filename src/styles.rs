@@ -202,6 +202,7 @@ mod tests {
             original: path.clone(),
             proxy: path,
             thumbnail: Default::default(),
+            hdr: None,
             name: "Test".into(),
             duration: 30,
             width: 160,

@@ -175,8 +175,13 @@ impl Plan {
             let (w,h)=(self.width,self.height);
             // Crop boxes apply to the fitted picture; the warp moves the whole padded frame.
             let (crop,warp)=input.clip.effects.transform.filters((w,h),self.export);
+            // An HDR original is tone-mapped first; its proxy already is.
+            let tone_map=match input.media.hdr {
+                Some(t) if self.export && input.media.original!=input.media.proxy => format!("{},",crate::hdr::filter(t)?),
+                _ => String::new(),
+            };
             let filter=if self.export {
-                format!("setpts=PTS-STARTPTS,fps={},{hold}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,{grade},{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone",rate.ffmpeg())
+                format!("setpts=PTS-STARTPTS,fps={},{hold}{tone_map}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,{grade},{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone",rate.ffmpeg())
             } else {
                 format!("setpts=PTS-STARTPTS,fps=30,{hold}{grade},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone")
             };

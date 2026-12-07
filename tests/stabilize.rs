@@ -31,6 +31,7 @@ fn media_for(path: &Path, duration: i64) -> Media {
         height: 720,
         has_audio: false,
         thumbnail: Default::default(),
+        hdr: None,
         source_rate: None,
     }
 }

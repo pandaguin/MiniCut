@@ -203,9 +203,13 @@ pub fn video_filter(effects: &Effects) -> Result<String, String> {
             let _ = fs::remove_file(old);
         }
     }
-    // Escape both FFmpeg's option parser and filtergraph parser.
-    let escaped: String = path
-        .to_string_lossy()
+    let escaped = escape_filter_path(&path);
+    Ok(format!("{base},lut3d=file={escaped}:interp=tetrahedral"))
+}
+
+/// A file path as a filter option value, escaped for FFmpeg's option and filtergraph parsers.
+pub fn escape_filter_path(path: &std::path::Path) -> String {
+    path.to_string_lossy()
         .chars()
         .flat_map(|c| {
             let option = if "\\':".contains(c) {
@@ -224,8 +228,7 @@ pub fn video_filter(effects: &Effects) -> Result<String, String> {
                 })
                 .collect::<Vec<_>>()
         })
-        .collect();
-    Ok(format!("{base},lut3d=file={escaped}:interp=tetrahedral"))
+        .collect()
 }
 
 #[cfg(test)]

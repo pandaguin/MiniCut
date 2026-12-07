@@ -206,6 +206,9 @@ pub struct Media {
     pub source_rate: Option<crate::rate::FrameRate>,
     #[serde(default)]
     pub thumbnail: PathBuf,
+    /// The original is HDR: its proxy is already tone-mapped, and export tone-maps it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<crate::hdr::Transfer>,
 }
 
 impl Media {
@@ -526,6 +529,48 @@ impl Project {
         crate::transitions::reconcile(self);
         Some(id)
     }
+    /// Inserts several items one after another, from the cut nearest `at`. Returns the new
+    /// clips' ids.
+    pub fn insert_clips(&mut self, media: &[u64], at: Tick) -> Vec<u64> {
+        let mut at = at;
+        let mut ids = Vec::new();
+        for &m in media {
+            let Some(id) = self.insert_clip(m, at) else {
+                continue;
+            };
+            // The next goes right after this one.
+            let mut start = 0;
+            for clip in &self.clips {
+                start += clip.duration;
+                if clip.id == id {
+                    break;
+                }
+            }
+            at = start;
+            ids.push(id);
+        }
+        ids
+    }
+    /// Removes library items and every clip and track item made from them. Returns how many
+    /// clips and track items went with them.
+    pub fn remove_media(&mut self, ids: &HashSet<u64>) -> usize {
+        let clips: HashSet<u64> = self
+            .clips
+            .iter()
+            .filter(|c| ids.contains(&c.media_id))
+            .map(|c| c.id)
+            .collect();
+        let items = self.tracks.items.len();
+        self.tracks
+            .items
+            .retain(|i| i.media.is_none_or(|m| !ids.contains(&m)));
+        let removed = clips.len() + items - self.tracks.items.len();
+        if !clips.is_empty() {
+            self.delete_clips(&clips);
+        }
+        self.media.retain(|m| !ids.contains(&m.id));
+        removed
+    }
     /// F: holds the frame under the playhead for [`STILL`] ticks, then playback continues
     /// where it was. At the very end it holds the last frame. Returns the new clip's id.
     pub fn insert_still(&mut self, time: Tick) -> Option<u64> {
@@ -798,6 +843,7 @@ mod tests {
             original: "original.mov".into(),
             proxy: "proxy.mp4".into(),
             thumbnail: PathBuf::new(),
+            hdr: None,
             name: "Test".into(),
             duration: 300,
             width: 1280,
@@ -1058,6 +1104,41 @@ mod tests {
         p.aspect = Aspect::Vertical;
         let plan = crate::render::Plan::at(&p, 0).unwrap();
         assert_eq!((plan.width, plan.height), (406, 720));
+    }
+    #[test]
+    fn several_items_go_in_one_after_another_and_deleting_media_takes_its_clips() {
+        let mut p = project();
+        let mut other = p.media[0].clone();
+        other.id = p.alloc_id();
+        other.duration = 50;
+        let second = other.id;
+        p.media.push(other);
+        p.split(100);
+        // Dropped at 90: both go in at the cut at 100, in the order given.
+        let ids = p.insert_clips(&[second, 1, second], 90);
+        assert_eq!(ids.len(), 3);
+        let shape: Vec<_> = p.clips.iter().map(|c| (c.media_id, c.duration)).collect();
+        assert_eq!(
+            shape,
+            [(1, 100), (second, 50), (1, 300), (second, 50), (1, 200)]
+        );
+        p.tracks.items.push(crate::tracks::Item {
+            id: 900,
+            kind: crate::tracks::Kind::Broll,
+            start: 0,
+            duration: 50,
+            source_in: 0,
+            media: Some(second),
+            text: String::new(),
+            typography: Default::default(),
+            effects: Default::default(),
+        });
+        assert_eq!(p.remove_media(&HashSet::from([second])), 3);
+        assert_eq!(p.media.len(), 1);
+        assert!(p.tracks.items.is_empty());
+        assert!(p.clips.iter().all(|c| c.media_id == 1));
+        assert_eq!(p.duration(), 600);
+        p.validate().unwrap();
     }
     #[test]
     fn x_removes_only_the_segment_after_the_header() {

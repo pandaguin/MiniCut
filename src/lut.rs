@@ -297,6 +297,7 @@ mod tests {
             has_audio: true,
             source_rate: None,
             thumbnail: Default::default(),
+            hdr: None,
         });
         project.next_id = 2;
         for _ in 0..3 {

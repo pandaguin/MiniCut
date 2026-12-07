@@ -93,6 +93,7 @@ fn real_decoding_blends_video_and_audio_and_holds_source_edges() {
             original: path.clone(),
             proxy: path,
             thumbnail: Default::default(),
+            hdr: None,
             name: color.into(),
             duration: 90,
             width: if color == "red" { 160 } else { 90 },

@@ -51,7 +51,7 @@ Requires a Mac with Apple silicon and macOS 12 or newer.
 
 ### Media library
 
-Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. To bring in a whole card or shoot folder, use the folder button beside **+** (⇧⌘I) or drop the folder itself: MiniCut imports every video, photo and sound file inside it and its subfolders, in name order, and skips everything else. Videos go straight onto the timeline; photos and audio wait in the library until you drag them where you want them. Works directly from external drives: originals stay where they are.
+Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. To bring in a whole card or shoot folder, use the folder button beside **+** (⇧⌘I) or drop the folder itself: MiniCut imports every video, photo and sound file inside it and its subfolders, in name order, and skips everything else. Everything waits in the library until you drag it where you want it. Works directly from external drives: originals stay where they are.
 
 ### Titles, B-roll and music
 
@@ -213,16 +213,21 @@ The Video and Audio panels change every selected clip at once. A dash marks a va
 
 ### Media
 
-The library lists everything you import. Videos are also added to the end of the timeline; images and sound wait in the library until you place them.
+The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again.
 
 | Keys | What it does |
 |---|---|
 | + beside Media | Import (or drop files onto the window) |
 | Folder beside Media · ⇧⌘I | Import everything in a folder and its subfolders |
 | Click | Select an item |
-| Drag onto the timeline | Place it: at the nearest cut on the main track, where you drop it on the others |
+| ⌘-click · ⇧-click | Add an item, or a run of items, to the selection |
+| Drag across empty space | Select every item the box touches |
+| Drag onto the timeline | Place it: at the nearest cut on the main track, where you drop it on the others. Several selected items go onto the main track one after another |
 | Double-click | Add it at the end of the main track |
 | Arrow button | Choose a track and where to add it |
+| Double-click a name · Return | Rename the item |
+| Delete · right-click | Delete the selected items, and the clips made from them (⌘Z brings them back) |
+| Button at the bottom right | Widen or narrow the library |
 | All · Video · Image · Audio | Filter the list |
 
 **Tips**
@@ -331,7 +336,7 @@ Sliders, numbers and icons work the same in every panel.
 
 - **Proxies and external drives.** On import MiniCut makes a small 720p proxy for editing, kept in `~/Library/Caches/MiniCut`. Your originals are never changed. If a drive is disconnected you can keep editing with the proxies; reconnect it before exporting (or relink a moved file with the offline icon).
 - **Projects.** `.minicut` files store your edit, not the media. Projects you haven't saved elsewhere live in `~/Library/Application Support/MiniCut/Projects`. Undo history lasts for the session.
-- **Formats.** Import most video, JPEG/PNG/HEIC/WebP/TIFF/GIF images and WAV/MP3/M4A/AAC/FLAC/AIFF/OGG/Opus audio. HDR video isn't supported yet.
+- **Formats.** Import most video, JPEG/PNG/HEIC/WebP/TIFF/GIF images and WAV/MP3/M4A/AAC/FLAC/AIFF/OGG/Opus audio. HDR video (HLG from iPhones and Android phones, or HDR10/PQ) is tone-mapped to standard Rec.709 for editing and export.
 - **Color.** The preview is color-managed like QuickTime and Safari, and exports use the standard Rec.709 tags YouTube expects.
 
 ## Build from source

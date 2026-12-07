@@ -235,6 +235,7 @@ mod tests {
             has_audio: true,
             source_rate: None,
             thumbnail: Default::default(),
+            hdr: None,
         });
         for _ in 0..3 {
             p.append(id);

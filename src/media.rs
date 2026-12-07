@@ -123,7 +123,8 @@ impl ProxyMode {
     }
 }
 
-fn proxy_command(original: &Path, mode: ProxyMode) -> Command {
+/// `tone_map` is the [`crate::hdr::filter`] for HDR originals.
+fn proxy_command(original: &Path, mode: ProxyMode, tone_map: Option<&str>) -> Command {
     let mut command = Command::new(tool("ffmpeg"));
     command.args([
         "-hide_banner",
@@ -140,10 +141,38 @@ fn proxy_command(original: &Path, mode: ProxyMode) -> Command {
         // reach the scaler. Unsupported decoders fall back through the modes below.
         command.args(["-hwaccel", "videotoolbox"]);
     }
-    command.arg("-i").arg(original).args([
-        "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-filter_threads", "2",
-        "-vf", "fps=30,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,setsar=1,format=yuv420p",
-    ]);
+    let size = "fps=30,scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear";
+    let filter = match tone_map {
+        Some(tone_map) => format!(
+            "{size},{tone_map},scale=out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p"
+        ),
+        None => format!("{size},setsar=1,format=yuv420p"),
+    };
+    command
+        .arg("-i")
+        .arg(original)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-sn",
+            "-dn",
+            "-filter_threads",
+            "2",
+            "-vf",
+        ])
+        .arg(filter);
+    if tone_map.is_some() {
+        command.args([
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+        ]);
+    }
     if matches!(mode, ProxyMode::Software) {
         command.args([
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "25", "-threads", "2",
@@ -200,7 +229,7 @@ pub struct Probe {
     pub width: u32,
     pub height: u32,
     pub audio: bool,
-    pub hdr: bool,
+    pub hdr: Option<crate::hdr::Transfer>,
     pub rate: Option<crate::rate::FrameRate>,
 }
 pub fn probe(path: &Path) -> Result<Probe, String> {
@@ -257,10 +286,7 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
                     .as_str()
                     .and_then(crate::rate::FrameRate::parse)
             }),
-        hdr: matches!(
-            video["color_transfer"].as_str(),
-            Some("smpte2084" | "arib-std-b67")
-        ),
+        hdr: crate::hdr::Transfer::from_ffprobe(video["color_transfer"].as_str()),
     })
 }
 
@@ -524,6 +550,7 @@ pub fn import_image(path: &Path, control: &JobControl) -> Result<Media, String> 
         original,
         proxy,
         thumbnail,
+        hdr: None,
         width: pw,
         height: ph,
         duration: crate::model::MAX_STILL,
@@ -578,6 +605,7 @@ pub fn import_audio(path: &Path, control: &JobControl) -> Result<Media, String> 
         original,
         proxy: folder.join("audio-only.wv"),
         thumbnail: folder.join("audio-only.rgb"),
+        hdr: None,
         width: 1,
         height: 1,
         duration: ticks(seconds).max(1),
@@ -606,9 +634,8 @@ pub fn import(path: &Path, control: &JobControl) -> Result<Media, String> {
     let info = match info {
         Some(info) => info,
         None => {
-            if input.hdr {
-                return Err(format!("{name} is HDR. This first version accepts SDR footage; HDR tone mapping is not implemented yet."));
-            }
+            // HDR footage is tone-mapped to Rec.709 as its proxy is made.
+            let tone_map = input.hdr.map(crate::hdr::filter).transpose()?;
             if control.is_cancelled() {
                 return Err("Import cancelled.".into());
             }
@@ -629,7 +656,7 @@ pub fn import(path: &Path, control: &JobControl) -> Result<Media, String> {
                 control.progress.lock().unwrap().1 = 0.0;
                 last_error_path = folder.join(mode.log_name());
                 let log = File::create(&last_error_path).map_err(|e| e.to_string())?;
-                let mut cmd = proxy_command(&original, mode);
+                let mut cmd = proxy_command(&original, mode, tone_map.as_deref());
                 cmd.args([
                     "-g",
                     "15",
@@ -733,6 +760,7 @@ pub fn import(path: &Path, control: &JobControl) -> Result<Media, String> {
         original,
         proxy,
         thumbnail,
+        hdr: input.hdr,
         name,
         duration: ticks(info.seconds).max(1),
         width: info.width,

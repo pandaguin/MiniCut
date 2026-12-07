@@ -1,6 +1,7 @@
 pub mod dynamics;
 pub mod equalizer;
 pub mod grading;
+pub mod hdr;
 pub mod lut;
 pub mod media;
 pub mod model;

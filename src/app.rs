@@ -177,7 +177,21 @@ pub struct MiniCut {
     aspect_menu: bool,
     /// The library: selected item, kind filter (0 all), the item being dragged, and the ↘
     /// menu's track choice.
-    library_selected: Option<u64>,
+    /// Selected library items: click, ⌘-click, ⇧-click or drag a box around them.
+    library: ClipSelection,
+    /// Where a ⇧-click range starts.
+    library_anchor: Option<u64>,
+    /// The box being dragged across the library, from where it started.
+    library_marquee: Option<(Pos2, HashSet<u64>)>,
+    /// The last click was in the library, so Delete and Return act on its items.
+    library_focus: bool,
+    /// The next imported item replaces the library selection; later ones in the same import
+    /// join it.
+    library_fresh: bool,
+    /// A library item being renamed, and the name so far.
+    media_rename: Option<(u64, String)>,
+    /// The library is widened into a grid.
+    media_expanded: bool,
     library_filter: usize,
     media_drag: Option<u64>,
     add_top: bool,
@@ -318,7 +332,13 @@ impl MiniCut {
             project_path,
             pad: false,
             aspect_menu: false,
-            library_selected: None,
+            library: ClipSelection::default(),
+            library_anchor: None,
+            library_marquee: None,
+            library_focus: false,
+            library_fresh: false,
+            media_rename: None,
+            media_expanded: false,
             library_filter: 0,
             media_drag: None,
             add_top: false,
@@ -697,21 +717,13 @@ impl MiniCut {
                         .find(|m| m.original == media.original && m.proxy == media.proxy)
                         .map(|m| m.id)
                     {
-                        self.library_selected = Some(existing);
-                        if !media.audio_only() && !media.is_image() {
-                            self.selection.set(self.project.append(existing));
-                        }
+                        self.select_imported(existing);
                     } else {
+                        // Everything waits in the library until it is placed on the timeline.
                         media.id = self.project.alloc_id();
                         let id = media.id;
-                        // Videos go onto the end of the timeline as before; images and sound
-                        // wait in the library to be placed.
-                        let picture = !media.audio_only() && !media.is_image();
                         self.project.media.push(media);
-                        self.library_selected = Some(id);
-                        if picture {
-                            self.selection.set(self.project.append(id));
-                        }
+                        self.select_imported(id);
                     }
                     self.changed(before);
                     self.load_thumbnails(ctx);
@@ -803,6 +815,17 @@ impl MiniCut {
             }
         }
     }
+    /// Selects what an import brought in: the first item replaces the selection, the rest
+    /// of the same import join it.
+    fn select_imported(&mut self, id: u64) {
+        if std::mem::take(&mut self.library_fresh) {
+            self.library.set(Some(id));
+        } else {
+            self.library.ids.insert(id);
+            self.library.primary = Some(id);
+        }
+        self.library_anchor = Some(id);
+    }
     fn pick_import(&mut self) {
         if self.job.is_some() {
             return;
@@ -866,6 +889,7 @@ impl MiniCut {
         }
         self.playing = false;
         self.playback.stop();
+        self.library_fresh = true;
         let control = JobControl::default();
         let worker = control.clone();
         let (tx, rx) = mpsc::channel();
@@ -1634,6 +1658,10 @@ impl MiniCut {
                     .selection
                     .replace(self.project.clips.iter().map(|c| c.id)),
                 Key::Space if !mods.command => self.toggle_play(),
+                Key::Backspace | Key::Delete if !mods.command && self.library_focus => {
+                    self.delete_library_selection()
+                }
+                Key::Enter if !mods.any() && self.library_focus => self.start_media_rename(),
                 Key::Backspace | Key::Delete if !mods.command => self.remove_selected(),
                 Key::ArrowLeft | Key::ArrowRight => {
                     let frames = if mods.shift {
@@ -2888,134 +2916,620 @@ impl MiniCut {
         }
     }
     fn media_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("media").exact_width(202.0).resizable(false)
+        // Expanded, the library takes over part of the preview's width and shows a grid.
+        let wide = (ctx.screen_rect().width() * 0.5).clamp(420.0, 760.0);
+        let target = if self.media_expanded { wide } else { 202.0 };
+        let panel_width = ctx.animate_value_with_time(egui::Id::new("media-width"), target, 0.16);
+        let panel = egui::SidePanel::left("media")
+            .exact_width(panel_width)
+            .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE).show(ctx, |ui| theme::workspace(ui, 10, |ui| {
-            ui.horizontal(|ui| {
-                theme::panel_title(ui, "Media");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon(ui, "+", "Import video, images or audio · ⌘I").clicked() { self.pick_import(); }
-                    if icon(ui, "folder", "Import a whole folder · ⇧⌘I").clicked() { self.pick_import_folder(); }
-                });
-            });
-            // Filter by kind.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (i, name) in ["All", "Video", "Image", "Audio"].into_iter().enumerate() {
-                    let on = self.library_filter == i;
-                    let r = ui.add(egui::Button::new(egui::RichText::new(name).size(10.5).color(if on { accent() } else { muted() }))
-                        .fill(if on { theme::c(Color32::from_rgb(43, 51, 43)) } else { Color32::TRANSPARENT })
-                        .stroke(Stroke::new(1.0_f32, if on { theme::c(Color32::from_rgb(104, 127, 96)) } else { rule() }))
-                        .corner_radius(9.0)
-                        .min_size(Vec2::new(0.0, 20.0)));
-                    if r.clicked() {
-                        self.library_filter = i;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-            let mut append = None; let mut rebuild = None; let mut relink = None; let mut add = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                // One width for every card and name row, leaving room for the scroll bar.
-                let width = ui.available_width() - 10.0;
-                for media in &self.project.media {
-                    let kind = media_kind(media);
-                    if self.library_filter != 0 && self.library_filter != kind as usize + 1 {
-                        continue;
-                    }
-                    let selected = self.library_selected == Some(media.id);
-                    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 96.0), Sense::click_and_drag());
-                    ui.painter().rect_filled(rect, 6, bg());
-                    if let Some(texture) = self.thumbnails.get(&media.id) {
-                        ui.painter().image(texture.id(), rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    }
-                    ui.painter().rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 20.0), rect.right_bottom()), 0, Color32::from_black_alpha(160));
-                    let length = match kind { MediaKind::Image => "Image".to_string(), _ => timecode(media.duration) };
-                    ui.painter().text(rect.right_bottom() - Vec2::new(7.0, 10.0), Align2::RIGHT_CENTER, length, FontId::monospace(10.0), Color32::WHITE);
-                    if media.audio_only(){ui.painter().text(rect.center(),Align2::CENTER_CENTER,"♫",FontId::proportional(25.),muted());}
-                    // Selected: the light-green outline.
-                    if selected {
-                        ui.painter().rect_stroke(rect, 6, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
-                    } else if response.hovered() {
-                        ui.painter().rect_stroke(rect, 6, Stroke::new(1.0_f32, theme::c(Color32::from_rgb(70, 76, 72))), StrokeKind::Inside);
-                    }
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(format!("test-media-{}", media.id)), rect));
-                    if response.clicked() || response.drag_started() { self.library_selected = Some(media.id); }
-                    if response.drag_started() { self.media_drag = Some(media.id); }
-                    if response.double_clicked() { append = Some(media.id); }
-                    response.on_hover_text("Click to select · drag onto the timeline · double-click to add at the end");
-                    ui.allocate_ui_with_layout(Vec2::new(width, 24.0), Layout::right_to_left(Align::Center), |ui| {
-                        ui.set_min_size(Vec2::new(width, 24.0));
-                        {
-                            let place = add_button(ui);
-                            #[cfg(test)]
-                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(format!("test-add-{}", media.id)), place.rect));
-                            let popup = ui.id().with(("add", media.id));
-                            if place.clicked() {
-                                self.library_selected = Some(media.id);
-                                self.add_top = false;
-                                ui.memory_mut(|m| m.toggle_popup(popup));
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                theme::workspace(ui, 10, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::panel_title(ui, "Media");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon(ui, "+", "Import video, images or audio · ⌘I").clicked() {
+                                self.pick_import();
                             }
-                            egui::popup::popup_below_widget(ui, popup, &place, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                                ui.set_min_width(196.0);
-                                ui.label(egui::RichText::new("Track").size(11.0).color(muted()));
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    // The same icons as the timeline's lanes.
-                                    let tracks = match kind {
-                                        MediaKind::Audio => [(false, "Main", "♪"), (true, "Music", "♫")],
-                                        _ => [(false, "Main", "V"), (true, "Top", "B")],
-                                    };
-                                    for (top, name, glyph) in tracks {
-                                        let r = choice(ui, Vec2::new(95.0, 30.0), 22.0, self.add_top == top, |p, r, c| glyph::draw(p, r, glyph, c), name);
-                                        #[cfg(test)]
-                                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(format!("test-track-{name}")), r.rect));
-                                        if r.clicked() { self.add_top = top; }
-                                    }
-                                });
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new("Add").size(11.0).color(muted()));
-                                for (place, name) in [(Place::Start, "At the beginning"), (Place::Current, if self.add_top { "At the playhead" } else { "After the current clip" }), (Place::End, "At the end")] {
-                                    let top = self.add_top;
-                                    let r = choice(ui, Vec2::new(196.0, 28.0), 44.0, false, |p, r, c| position_diagram(p, r, place, top, c), name);
-                                    #[cfg(test)]
-                                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(format!("test-place-{place:?}")), r.rect));
-                                    if r.clicked() {
-                                        add = Some((media.id, self.add_top, place));
-                                        ui.memory_mut(|m| m.close_popup());
-                                    }
-                                }
-                            });
-                            if !media.audio_only() && !media.is_image() && !media.proxy.is_file() && icon(ui, "↻", "Rebuild missing proxy").clicked() { rebuild = Some(media.id); }
-                            if !media.original.is_file() && icon(ui, "⚠", "Original is offline. Click to locate it; the cached proxy remains editable.").clicked() { relink = Some(media.id); }
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(&media.name).size(11.0).color(if selected { accent() } else { theme::c(Color32::from_gray(222)) })).truncate()).on_hover_text(media.original.display().to_string());
+                            if icon(ui, "folder", "Import a whole folder · ⇧⌘I").clicked() {
+                                self.pick_import_folder();
+                            }
                         });
                     });
-                    ui.add_space(12.0);
-                }
+                    // Filter by kind.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, name) in ["All", "Video", "Image", "Audio"].into_iter().enumerate()
+                        {
+                            let on = self.library_filter == i;
+                            let r = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(name).size(10.5).color(if on {
+                                        accent()
+                                    } else {
+                                        muted()
+                                    }),
+                                )
+                                .fill(if on {
+                                    theme::c(Color32::from_rgb(43, 51, 43))
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if on {
+                                        theme::c(Color32::from_rgb(104, 127, 96))
+                                    } else {
+                                        rule()
+                                    },
+                                ))
+                                .corner_radius(9.0)
+                                .min_size(Vec2::new(0.0, 20.0)),
+                            );
+                            if r.clicked() {
+                                self.library_filter = i;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let visible: Vec<Media> = self
+                        .project
+                        .media
+                        .iter()
+                        .filter(|m| {
+                            self.library_filter == 0
+                                || self.library_filter == media_kind(m) as usize + 1
+                        })
+                        .cloned()
+                        .collect();
+                    let order: Vec<u64> = visible.iter().map(|m| m.id).collect();
+                    let mut actions = LibraryActions::default();
+                    // Room at the bottom for the expand button.
+                    let list_height = (ui.available_height() - 30.0).max(60.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(list_height)
+                        .show(ui, |ui| {
+                            // Behind the cards: dragging here draws a selection box, clicking clears.
+                            let viewport = ui.clip_rect();
+                            let back = ui.interact(
+                                viewport,
+                                ui.id().with("library-back"),
+                                Sense::click_and_drag(),
+                            );
+                            // Cards fill the width in columns, leaving room for the scroll bar.
+                            let width = ui.available_width() - 10.0;
+                            let gap = 10.0;
+                            let columns = (((width + gap) / (150.0 + gap)).floor() as usize).max(1);
+                            let card_width = (width - gap * (columns - 1) as f32) / columns as f32;
+                            // Thumbnails are 16:9; the bottom strip with the length overlaps them.
+                            let card_height = ((card_width - 4.0) * 9.0 / 16.0 + 4.0).round();
+                            let mut cards = Vec::new();
+                            for row in visible.chunks(columns) {
+                                let (row_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(width, card_height + 24.0),
+                                    Sense::hover(),
+                                );
+                                for (k, media) in row.iter().enumerate() {
+                                    let left = row_rect.left() + k as f32 * (card_width + gap);
+                                    let card = Rect::from_min_size(
+                                        Pos2::new(left, row_rect.top()),
+                                        Vec2::new(card_width, card_height),
+                                    );
+                                    let name = Rect::from_min_size(
+                                        Pos2::new(left, card.bottom()),
+                                        Vec2::new(card_width, 24.0),
+                                    );
+                                    self.library_card(ui, media, card, name, &order, &mut actions);
+                                    cards.push((media.id, card));
+                                }
+                                ui.add_space(12.0);
+                            }
+                            if visible.is_empty() {
+                                ui.add_space(20.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Import with + or drop files and folders here",
+                                        )
+                                        .size(11.0)
+                                        .color(muted()),
+                                    )
+                                });
+                            }
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("test-library-back"), viewport)
+                            });
+                            // The selection box.
+                            let mods = ui.input(|i| i.modifiers);
+                            if back.drag_started() {
+                                let start = ui
+                                    .input(|i| i.pointer.press_origin())
+                                    .or(back.interact_pointer_pos())
+                                    .unwrap_or(viewport.min);
+                                let base = if mods.shift || mods.command {
+                                    self.library.ids.clone()
+                                } else {
+                                    HashSet::new()
+                                };
+                                self.library_marquee = Some((start, base));
+                                self.media_rename = None;
+                            }
+                            if let Some((start, base)) = &self.library_marquee {
+                                if let Some(now) = ui.input(|i| i.pointer.interact_pos()) {
+                                    let area = Rect::from_two_pos(*start, now);
+                                    let mut ids = base.clone();
+                                    ids.extend(
+                                        cards
+                                            .iter()
+                                            .filter(|(_, r)| r.intersects(area))
+                                            .map(|(id, _)| *id),
+                                    );
+                                    let primary =
+                                        order.iter().rev().find(|id| ids.contains(id)).copied();
+                                    self.library.ids = ids;
+                                    self.library.primary = primary;
+                                    ui.painter().rect_filled(
+                                        area,
+                                        3,
+                                        accent().gamma_multiply(0.12),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        area,
+                                        3,
+                                        Stroke::new(1.0_f32, accent()),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                if back.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                                    self.library_marquee = None;
+                                }
+                            } else if back.clicked() {
+                                self.library.set(None);
+                                self.media_rename = None;
+                            }
+                        });
+                    // Bottom right: widen the library to the right, or bring it back.
+                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                        let tip = if self.media_expanded {
+                            "Narrow the media library"
+                        } else {
+                            "Widen the media library"
+                        };
+                        let r = expand_button(ui, self.media_expanded, tip);
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("test-media-expand"), r.rect)
+                        });
+                        if r.clicked() {
+                            self.media_expanded = !self.media_expanded;
+                        }
+                        if self.library.ids.len() > 1 {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} selected",
+                                        self.library.ids.len()
+                                    ))
+                                    .size(10.5)
+                                    .color(muted()),
+                                );
+                            });
+                        }
+                    });
+                    if let Some((id, top, place)) = actions.add {
+                        self.add_media(id, top, place);
+                    }
+                    if let Some(id) = actions.append {
+                        if self.project.media(id).is_some_and(Media::audio_only) {
+                            self.new_layer(minicut::tracks::Kind::Audio, self.playhead, Some(id));
+                            return;
+                        }
+                        let before = self.project.clone();
+                        let end = self.project.duration();
+                        self.selection.set(self.project.append(id));
+                        self.playhead = end;
+                        self.changed(before);
+                    }
+                    if let Some(id) = actions.rebuild {
+                        if let Some(m) = self.project.media(id) {
+                            self.import_paths(vec![m.original.clone()], Some(id));
+                        }
+                    }
+                    if let Some(id) = actions.relink {
+                        self.open_dialog(crate::dialogs::Purpose::Relink(id));
+                    }
+                    if actions.delete {
+                        self.delete_library_selection();
+                    }
+                })
             });
-            if let Some((id, top, place)) = add {
-                self.add_media(id, top, place);
+        // Delete and Return act on the library after a click in it, on the timeline otherwise.
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                self.library_focus = panel.response.rect.contains(pos);
             }
-            if let Some(id) = append {
-                if self.project.media(id).is_some_and(Media::audio_only) {
-                    self.new_layer(minicut::tracks::Kind::Audio,self.playhead,Some(id));
-                    return;
-                }
-                let before = self.project.clone(); let end = self.project.duration();
-                self.selection.set(self.project.append(id)); self.playhead = end; self.changed(before);
-            }
-            if let Some(id) = rebuild {
-                if let Some(m) = self.project.media(id) { self.import_paths(vec![m.original.clone()], Some(id)); }
-            }
-            if let Some(id) = relink {
-                self.open_dialog(crate::dialogs::Purpose::Relink(id));
-            }
-        }));
+        }
         self.media_dragging(ctx);
+    }
+    /// One library item: its card and, under it, its name and buttons.
+    fn library_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        media: &Media,
+        rect: Rect,
+        name_rect: Rect,
+        order: &[u64],
+        actions: &mut LibraryActions,
+    ) {
+        let kind = media_kind(media);
+        let selected = self.library.ids.contains(&media.id);
+        let response = ui.interact(
+            rect,
+            ui.id().with(("media-card", media.id)),
+            Sense::click_and_drag(),
+        );
+        ui.painter().rect_filled(rect, 6, bg());
+        if let Some(texture) = self.thumbnails.get(&media.id) {
+            // The thumbnail is 16:9; a wider card shows it whole, centred.
+            let inner = rect.shrink(2.0);
+            let fit = Rect::from_center_size(
+                inner.center(),
+                Vec2::new(
+                    inner.width().min(inner.height() * 16.0 / 9.0),
+                    inner.height(),
+                ),
+            );
+            ui.painter().image(
+                texture.id(),
+                fit,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.bottom() - 20.0),
+                rect.right_bottom(),
+            ),
+            0,
+            Color32::from_black_alpha(160),
+        );
+        let length = match kind {
+            MediaKind::Image => "Image".to_string(),
+            _ => timecode(media.duration),
+        };
+        ui.painter().text(
+            rect.right_bottom() - Vec2::new(7.0, 10.0),
+            Align2::RIGHT_CENTER,
+            length,
+            FontId::monospace(10.0),
+            Color32::WHITE,
+        );
+        if media.hdr.is_some() {
+            ui.painter().text(
+                rect.left_bottom() + Vec2::new(7.0, -10.0),
+                Align2::LEFT_CENTER,
+                "HDR",
+                FontId::proportional(9.5),
+                Color32::from_white_alpha(200),
+            );
+        }
+        if media.audio_only() {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "♫",
+                FontId::proportional(25.),
+                muted(),
+            );
+        }
+        // Selected: the accent outline.
+        if selected {
+            ui.painter()
+                .rect_stroke(rect, 6, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+        } else if response.hovered() {
+            ui.painter().rect_stroke(
+                rect,
+                6,
+                Stroke::new(1.0_f32, theme::c(Color32::from_rgb(70, 76, 72))),
+                StrokeKind::Inside,
+            );
+        }
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(format!("test-media-{}", media.id)), rect));
+        let mods = ui.input(|i| i.modifiers);
+        if response.clicked() {
+            self.media_rename = None;
+            if mods.command {
+                self.library.toggle(media.id);
+                self.library_anchor = Some(media.id);
+            } else if mods.shift {
+                let anchor = self
+                    .library_anchor
+                    .and_then(|a| order.iter().position(|&id| id == a));
+                let here = order.iter().position(|&id| id == media.id);
+                if let (Some(a), Some(b)) = (anchor, here) {
+                    let (a, b) = (a.min(b), a.max(b));
+                    self.library.ids.extend(&order[a..=b]);
+                    self.library.primary = Some(media.id);
+                } else {
+                    self.library.set(Some(media.id));
+                }
+            } else {
+                self.library.set(Some(media.id));
+                self.library_anchor = Some(media.id);
+            }
+        }
+        if response.drag_started() {
+            // Dragging an unselected item drags it alone; a selected one brings the others.
+            if !selected {
+                self.library.set(Some(media.id));
+                self.library_anchor = Some(media.id);
+            }
+            self.media_drag = Some(media.id);
+        }
+        // Only a double-click on one item adds it: quick clicks on two items do not.
+        if response.double_clicked() && selected && !mods.any() {
+            actions.append = Some(media.id);
+        }
+        response.context_menu(|ui| {
+            if !self.library.ids.contains(&media.id) {
+                self.library.set(Some(media.id));
+                self.library_anchor = Some(media.id);
+            }
+            let count = self.library.ids.len();
+            if count == 1 && ui.button("Rename").clicked() {
+                self.media_rename = Some((media.id, media.name.clone()));
+                ui.close_menu();
+            }
+            let label = if count == 1 {
+                "Delete".to_string()
+            } else {
+                format!("Delete {count} items")
+            };
+            if ui.button(label).clicked() {
+                actions.delete = true;
+                ui.close_menu();
+            }
+        });
+        let _ = response.on_hover_text("Click to select, ⌘ or ⇧ to add · drag onto the timeline · double-click to add at the end · right-click to rename or delete");
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(name_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let ui = &mut row;
+        let place = add_button(ui);
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::new(format!("test-add-{}", media.id)), place.rect)
+        });
+        let popup = ui.id().with(("add", media.id));
+        if place.clicked() {
+            self.library.set(Some(media.id));
+            self.library_anchor = Some(media.id);
+            self.add_top = false;
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        egui::popup::popup_below_widget(
+            ui,
+            popup,
+            &place,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
+            |ui| {
+                ui.set_min_width(196.0);
+                ui.label(egui::RichText::new("Track").size(11.0).color(muted()));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // The same icons as the timeline's lanes.
+                    let tracks = match kind {
+                        MediaKind::Audio => [(false, "Main", "♪"), (true, "Music", "♫")],
+                        _ => [(false, "Main", "V"), (true, "Top", "B")],
+                    };
+                    for (top, name, glyph) in tracks {
+                        let r = choice(
+                            ui,
+                            Vec2::new(95.0, 30.0),
+                            22.0,
+                            self.add_top == top,
+                            |p, r, c| glyph::draw(p, r, glyph, c),
+                            name,
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new(format!("test-track-{name}")), r.rect)
+                        });
+                        if r.clicked() {
+                            self.add_top = top;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Add").size(11.0).color(muted()));
+                for (place, name) in [
+                    (Place::Start, "At the beginning"),
+                    (
+                        Place::Current,
+                        if self.add_top {
+                            "At the playhead"
+                        } else {
+                            "After the current clip"
+                        },
+                    ),
+                    (Place::End, "At the end"),
+                ] {
+                    let top = self.add_top;
+                    let r = choice(
+                        ui,
+                        Vec2::new(196.0, 28.0),
+                        44.0,
+                        false,
+                        |p, r, c| position_diagram(p, r, place, top, c),
+                        name,
+                    );
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new(format!("test-place-{place:?}")), r.rect)
+                    });
+                    if r.clicked() {
+                        actions.add = Some((media.id, self.add_top, place));
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            },
+        );
+        if !media.audio_only()
+            && !media.is_image()
+            && !media.proxy.is_file()
+            && icon(ui, "↻", "Rebuild missing proxy").clicked()
+        {
+            actions.rebuild = Some(media.id);
+        }
+        if !media.original.is_file()
+            && icon(
+                ui,
+                "⚠",
+                "Original is offline. Click to locate it; the cached proxy remains editable.",
+            )
+            .clicked()
+        {
+            actions.relink = Some(media.id);
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let renaming = self
+                .media_rename
+                .as_ref()
+                .is_some_and(|(id, _)| *id == media.id);
+            if renaming {
+                let mut commit = false;
+                let mut cancel = false;
+                if let Some((_, text)) = &mut self.media_rename {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(text)
+                            .desired_width(ui.available_width())
+                            .font(FontId::proportional(11.0))
+                            .margin(Vec2::new(4.0, 2.0)),
+                    );
+                    #[cfg(test)]
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new("test-media-rename"), edit.rect));
+                    if !edit.has_focus() && !edit.lost_focus() {
+                        edit.request_focus();
+                    }
+                    // Opening: the whole name starts selected, so typing replaces it.
+                    let opened = egui::Id::new(("media-rename-opened", media.id));
+                    if !ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(opened).unwrap_or(false))
+                    {
+                        ui.ctx().data_mut(|d| d.insert_temp(opened, true));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
+                            let all = egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(text.chars().count()),
+                            );
+                            state.cursor.set_char_range(Some(all));
+                            state.store(ui.ctx(), edit.id);
+                        }
+                    }
+                    if edit.lost_focus() {
+                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                            cancel = true;
+                        } else {
+                            commit = true;
+                        }
+                    }
+                }
+                if commit {
+                    self.finish_media_rename();
+                }
+                if cancel {
+                    self.media_rename = None;
+                }
+            } else {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<bool>(egui::Id::new(("media-rename-opened", media.id)))
+                });
+                let label = ui.add(
+                    egui::Label::new(egui::RichText::new(&media.name).size(11.0).color(
+                        if selected {
+                            accent()
+                        } else {
+                            theme::c(Color32::from_gray(222))
+                        },
+                    ))
+                    .truncate()
+                    .sense(Sense::click()),
+                );
+                if label.double_clicked() {
+                    self.library.set(Some(media.id));
+                    self.media_rename = Some((media.id, media.name.clone()));
+                }
+                label.on_hover_text(format!(
+                    "{}\nDouble-click to rename",
+                    media.original.display()
+                ));
+            }
+        });
+    }
+    /// Return in the library, or a double-click on a name: rename the selected item.
+    fn start_media_rename(&mut self) {
+        if self.library.ids.len() == 1 {
+            if let Some(m) = self.library.primary.and_then(|id| self.project.media(id)) {
+                self.media_rename = Some((m.id, m.name.clone()));
+            }
+        }
+    }
+    fn finish_media_rename(&mut self) {
+        let Some((id, name)) = self.media_rename.take() else {
+            return;
+        };
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let before = self.project.clone();
+        if let Some(m) = self.project.media.iter_mut().find(|m| m.id == id) {
+            m.name = name;
+        }
+        self.changed(before);
+    }
+    /// Removes the selected library items, and the clips made from them, in one undoable step.
+    fn delete_library_selection(&mut self) {
+        let ids = std::mem::take(&mut self.library.ids);
+        self.library.primary = None;
+        self.media_rename = None;
+        if ids.is_empty() {
+            return;
+        }
+        let before = self.project.clone();
+        let clips = self.project.remove_media(&ids);
+        for id in &ids {
+            self.thumbnails.remove(id);
+        }
+        if clips > 0 {
+            self.playing = false;
+            self.playback.stop();
+            let items = if ids.len() == 1 {
+                "1 item".to_string()
+            } else {
+                format!("{} items", ids.len())
+            };
+            let uses = if clips == 1 {
+                "the clip".to_string()
+            } else {
+                format!("the {clips} clips")
+            };
+            self.message = Some(format!(
+                "Deleted {items} and {uses} made from them. ⌘Z brings them back."
+            ));
+        }
+        self.changed(before);
     }
     /// A library item being dragged: a small card follows the pointer, the lane it would land
     /// on lights up, and releasing over the timeline places it there.
@@ -3072,6 +3586,19 @@ impl MiniCut {
             );
         }
         painter.rect_stroke(card, 6, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
+        // Several selected items travel together onto the main track.
+        let count = self.library.ids.len();
+        if count > 1 && self.library.ids.contains(&id) {
+            let badge = Pos2::new(card.right() - 2.0, card.top() + 2.0);
+            painter.circle_filled(badge, 10.0, accent());
+            painter.text(
+                badge,
+                Align2::CENTER_CENTER,
+                count.to_string(),
+                FontId::proportional(11.0),
+                theme::c(Color32::from_rgb(20, 22, 21)),
+            );
+        }
         ctx.set_cursor_icon(if target.is_some() {
             egui::CursorIcon::Copy
         } else {
@@ -3084,9 +3611,21 @@ impl MiniCut {
                 let tick = zone.tick(pos.x);
                 match lane {
                     DropLane::Main => {
+                        // A selected item brings the rest of the selection, in library order.
+                        let ids: Vec<u64> = if self.library.ids.contains(&id) {
+                            self.project
+                                .media
+                                .iter()
+                                .map(|m| m.id)
+                                .filter(|m| self.library.ids.contains(m))
+                                .collect()
+                        } else {
+                            vec![id]
+                        };
                         let before = self.project.clone();
-                        if let Some(clip) = self.project.insert_clip(id, tick) {
-                            self.selection.set(Some(clip));
+                        let clips = self.project.insert_clips(&ids, tick);
+                        if !clips.is_empty() {
+                            self.selection.replace(clips);
                             self.changed(before);
                         }
                     }
@@ -4667,6 +5206,58 @@ fn media_kind(m: &Media) -> MediaKind {
     }
 }
 /// The small ↘ button on library items: a light square, always visible over long names.
+/// What a click in the library asks for, carried out once the list is drawn.
+#[derive(Default)]
+struct LibraryActions {
+    add: Option<(u64, bool, Place)>,
+    append: Option<u64>,
+    rebuild: Option<u64>,
+    relink: Option<u64>,
+    delete: bool,
+}
+/// The small button at the bottom right of the library: arrows outwards to widen it,
+/// inwards to bring it back.
+fn expand_button(ui: &mut egui::Ui, expanded: bool, tooltip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    let hot = response.hovered();
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        5,
+        if hot {
+            theme::c(Color32::from_rgb(43, 47, 44))
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    p.rect_stroke(
+        rect,
+        5,
+        Stroke::new(
+            1.0_f32,
+            if hot {
+                theme::c(Color32::from_rgb(104, 127, 96))
+            } else {
+                rule()
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let color = if hot { accent() } else { muted() };
+    let stroke = Stroke::new(1.5_f32, color);
+    let c = rect.center();
+    // A bar on the left (the panel's edge) and a chevron pointing the way it will go.
+    p.line_segment(
+        [c + Vec2::new(-6.0, -5.0), c + Vec2::new(-6.0, 5.0)],
+        stroke,
+    );
+    let d = if expanded { -1.0 } else { 1.0 };
+    let tip = c + Vec2::new(3.0 * d + 1.0, 0.0);
+    p.line_segment([tip + Vec2::new(-3.5 * d, -4.0), tip], stroke);
+    p.line_segment([tip + Vec2::new(-3.5 * d, 4.0), tip], stroke);
+    response.on_hover_text(tooltip)
+}
 fn add_button(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
     let hot = response.hovered();
@@ -5224,6 +5815,7 @@ mod timeline_tests {
             has_audio: false,
             source_rate: None,
             thumbnail: PathBuf::new(),
+            hdr: None,
         });
         project.next_id = 2;
         for (source_in, duration) in [(0, 60), (30, 30), (0, 60)] {
@@ -5244,7 +5836,13 @@ mod timeline_tests {
             project_path: None,
             pad: false,
             aspect_menu: false,
-            library_selected: None,
+            library: ClipSelection::default(),
+            library_anchor: None,
+            library_marquee: None,
+            library_focus: false,
+            library_fresh: false,
+            media_rename: None,
+            media_expanded: false,
             library_filter: 0,
             media_drag: None,
             add_top: false,
@@ -6323,7 +6921,7 @@ mod timeline_tests {
         };
         // Clicking an item selects it.
         click(&mut app, "test-media-1");
-        assert_eq!(app.library_selected, Some(1));
+        assert_eq!(app.library.primary, Some(1));
         // ↘ → Main → At the beginning.
         let count = app.project.clips.len();
         click(&mut app, "test-add-1");
@@ -6371,6 +6969,130 @@ mod timeline_tests {
             .map(|i| (i.start, i.duration))
             .collect();
         assert_eq!(spans, [(10, 40), (50, 40)]);
+    }
+    #[test]
+    fn library_items_are_box_selected_renamed_deleted_and_widened() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let mut second = app.project.media[0].clone();
+        second.id = 50;
+        second.name = "second.mov".into();
+        app.project.media.push(second);
+        let clips_before = app.project.clips.len();
+        let time = std::cell::Cell::new(0.0);
+        let held = std::cell::Cell::new(egui::Modifiers::default());
+        let draw = |app: &mut MiniCut, events: Vec<egui::Event>| {
+            time.set(time.get() + 0.05);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 850.0))),
+                    events,
+                    time: Some(time.get()),
+                    modifiers: held.get(),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.shortcuts(ctx);
+                    app.timeline(ctx);
+                    app.media_panel(ctx);
+                },
+            );
+        };
+        let none = egui::Modifiers::default();
+        let rect = |id: &str| ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(id)).unwrap());
+        let click = |app: &mut MiniCut, at: Pos2, mods: egui::Modifiers| {
+            held.set(mods);
+            draw(
+                app,
+                vec![egui::Event::PointerMoved(at), mouse(at, true, mods)],
+            );
+            draw(app, vec![mouse(at, false, mods)]);
+            held.set(egui::Modifiers::default());
+            draw(app, vec![]);
+        };
+        let press = |app: &mut MiniCut, key: Key| {
+            for pressed in [true, false] {
+                draw(
+                    app,
+                    vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::default(),
+                    }],
+                );
+            }
+        };
+        draw(&mut app, vec![]);
+        // Click, then ⌘-click adds the second item.
+        click(&mut app, rect("test-media-1").center(), none);
+        click(
+            &mut app,
+            rect("test-media-50").center(),
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(app.library.ids, HashSet::from([1, 50]));
+        // A click on the empty space below clears; a box dragged from there takes both.
+        let back = rect("test-library-back");
+        let empty = Pos2::new(back.center().x, back.bottom() - 20.0);
+        click(&mut app, empty, none);
+        assert!(app.library.ids.is_empty());
+        let corner = rect("test-media-1").left_top() + Vec2::new(4.0, 4.0);
+        draw(
+            &mut app,
+            vec![egui::Event::PointerMoved(empty), mouse(empty, true, none)],
+        );
+        for step in 1..=6 {
+            let p = empty + (corner - empty) * (step as f32 / 6.0);
+            draw(&mut app, vec![egui::Event::PointerMoved(p)]);
+        }
+        assert_eq!(app.library.ids, HashSet::from([1, 50]));
+        draw(&mut app, vec![mouse(corner, false, none)]);
+        draw(&mut app, vec![]);
+        assert!(app.library_marquee.is_none());
+        assert_eq!(app.library.ids.len(), 2);
+        // Delete removes both, with the clips made from them, in one undoable step.
+        assert!(app.library_focus);
+        press(&mut app, Key::Delete);
+        assert!(app.project.media.is_empty());
+        assert!(app.project.clips.is_empty());
+        assert!(app
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("2 items")));
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(
+            (app.project.media.len(), app.project.clips.len()),
+            (2, clips_before)
+        );
+        // Return renames the one selected item; typing and Return commit the new name.
+        draw(&mut app, vec![]);
+        click(&mut app, rect("test-media-50").center(), none);
+        press(&mut app, Key::Enter);
+        assert_eq!(app.media_rename.as_ref().map(|r| r.0), Some(50));
+        draw(&mut app, vec![]);
+        // The name opens selected, so typing replaces it.
+        draw(&mut app, vec![egui::Event::Text("Sunset".into())]);
+        press(&mut app, Key::Enter);
+        assert!(app.media_rename.is_none());
+        assert_eq!(app.project.media(50).unwrap().name, "Sunset");
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project.media(50).unwrap().name, "second.mov");
+        // The button at the bottom right widens the library into a grid, side by side.
+        let narrow = rect("test-media-1");
+        assert!(rect("test-media-50").top() > narrow.bottom());
+        click(&mut app, rect("test-media-expand").center(), none);
+        assert!(app.media_expanded);
+        for _ in 0..12 {
+            draw(&mut app, vec![]);
+        }
+        let (a, b) = (rect("test-media-1"), rect("test-media-50"));
+        assert_eq!(a.top(), b.top());
+        assert!(b.left() > a.right());
+        assert!(rect("test-media-expand").right() > narrow.right() + 200.0);
+        click(&mut app, rect("test-media-expand").center(), none);
+        assert!(!app.media_expanded);
     }
     #[test]
     fn text_panel_stays_still_while_a_title_edge_crosses_the_playhead() {

@@ -93,14 +93,19 @@ pub(super) const SECTIONS: &[Section] = &[
     },
     Section {
         name: "Media",
-        intro: "The library lists everything you import. Videos are also added to the end of the timeline; images and sound wait in the library until you place them.",
+        intro: "The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again.",
         keys: &[
             ("+ beside Media", "Import (or drop files onto the window)"),
             ("Folder beside Media · ⇧⌘I", "Import everything in a folder and its subfolders"),
             ("Click", "Select an item"),
-            ("Drag onto the timeline", "Place it: at the nearest cut on the main track, where you drop it on the others"),
+            ("⌘-click · ⇧-click", "Add an item, or a run of items, to the selection"),
+            ("Drag across empty space", "Select every item the box touches"),
+            ("Drag onto the timeline", "Place it: at the nearest cut on the main track, where you drop it on the others. Several selected items go onto the main track one after another"),
             ("Double-click", "Add it at the end of the main track"),
             ("Arrow button", "Choose a track and where to add it"),
+            ("Double-click a name · Return", "Rename the item"),
+            ("Delete · right-click", "Delete the selected items, and the clips made from them (⌘Z brings them back)"),
+            ("Button at the bottom right", "Widen or narrow the library"),
             ("All · Video · Image · Audio", "Filter the list"),
         ],
         tips: &[

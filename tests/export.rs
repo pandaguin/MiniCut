@@ -158,6 +158,7 @@ fn exports_from_originals_with_edits_in_every_format() {
             has_audio: true,
             source_rate: None,
             thumbnail: Default::default(),
+            hdr: None,
         });
         project.append(id);
         project.clips.last_mut().unwrap().effects.limiter = false;
