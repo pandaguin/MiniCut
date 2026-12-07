@@ -63,6 +63,7 @@ impl VideoTab {
                     | Field::CropAspect
                     | Field::FlipH
                     | Field::FlipV
+                    | Field::Speed
             ),
             Self::Stabilize => field == Field::Stabilize,
             Self::Styles => matches!(field, Field::Look | Field::LookMix),
@@ -133,6 +134,9 @@ struct ExportWindow {
     selection_rate: minicut::rate::FrameRate,
     offline: Vec<String>,
 }
+/// How long the trackpad must be still before a scrub that paused playback resumes it.
+const SCRUB_QUIET_MS: u64 = 250;
+
 #[derive(Clone, Copy)]
 struct Gesture {
     origin: Pos2,
@@ -212,6 +216,10 @@ pub struct MiniCut {
     gesture_selection: ClipSelection,
     playhead: Tick,
     playing: bool,
+    /// Clips or track items copied with ⌘C or ⌘X.
+    clipboard: Option<minicut::clipboard::Clipboard>,
+    /// Last trackpad scrub that interrupted playback: playing resumes once scrolling stops.
+    scrub_resume: Option<Instant>,
     playback: Playback,
     preview: Option<TextureHandle>,
     thumbnails: HashMap<u64, TextureHandle>,
@@ -355,6 +363,8 @@ impl MiniCut {
             gesture_selection: ClipSelection::default(),
             playhead: 0,
             playing: false,
+            scrub_resume: None,
+            clipboard: None,
             playback,
             preview: None,
             thumbnails: HashMap::new(),
@@ -466,14 +476,33 @@ impl MiniCut {
     fn seek(&mut self, time: Tick, delay: Duration) {
         self.slide = None;
         self.playing = false;
+        self.scrub_resume = None;
         self.playhead = time.clamp(0, self.project.duration());
         self.request_preview(delay);
+    }
+    /// Starts playing again a moment after a scrub that paused it.
+    fn resume_after_scrub(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.scrub_resume else { return };
+        let quiet = Duration::from_millis(SCRUB_QUIET_MS);
+        let elapsed = at.elapsed();
+        if self.gesture.is_some() || self.project.clips.is_empty() {
+            self.scrub_resume = None;
+        } else if elapsed >= quiet {
+            self.scrub_resume = None;
+            if self.playhead < self.project.duration() {
+                self.playing = true;
+                self.request_preview(Duration::ZERO);
+            }
+        } else {
+            ctx.request_repaint_after(quiet - elapsed);
+        }
     }
     fn toggle_play(&mut self) {
         if self.project.clips.is_empty() {
             return;
         }
-        self.playing = !self.playing;
+        self.playing = !self.playing || self.scrub_resume.is_some();
+        self.scrub_resume = None;
         if self.playing && self.playhead >= self.project.duration() {
             self.playhead = 0;
         }
@@ -1552,6 +1581,50 @@ impl MiniCut {
         }
         self.changed(before);
     }
+    /// ⌘C: the selected main-track clips, or else the selected track item.
+    fn copy_selection(&mut self, ctx: &egui::Context) -> bool {
+        use minicut::clipboard::Clipboard;
+        let copied = if self.selection.ids.is_empty() {
+            self.layers
+                .selected
+                .and_then(|id| Clipboard::items(&self.project, &[id]))
+        } else {
+            Clipboard::clips(&self.project, &self.selection.ids)
+        };
+        let Some(copied) = copied else {
+            return false;
+        };
+        ctx.copy_text(copied.describe());
+        self.clipboard = Some(copied);
+        true
+    }
+    /// ⌘V: what was copied, at the playhead.
+    fn paste(&mut self) {
+        let Some(copied) = self.clipboard.clone() else {
+            return;
+        };
+        let before = self.project.clone();
+        let ids = copied.paste(&mut self.project, self.playhead);
+        if ids.is_empty() {
+            if let minicut::clipboard::Clipboard::Items(_) = copied {
+                self.message =
+                    Some("There is no free space on the track after the playhead.".into());
+            }
+            return;
+        }
+        match copied {
+            minicut::clipboard::Clipboard::Clips(_) => {
+                self.layers.selected = None;
+                self.selection.replace(ids.iter().copied());
+            }
+            minicut::clipboard::Clipboard::Items(_) => {
+                self.selection.set(None);
+                self.layers.selected = ids.first().copied();
+            }
+        }
+        self.changed(before);
+        self.request_preview(Duration::ZERO);
+    }
     fn remove_selected(&mut self) {
         let before = self.project.clone();
         // A selected optional-track item is deleted on its own.
@@ -1631,6 +1704,43 @@ impl MiniCut {
                 })
                 .collect::<Vec<_>>()
         });
+        // ⌘C, ⌘X and ⌘V arrive as their own events. Paste only comes while the system
+        // clipboard holds text, so copying puts a note there too.
+        let edits = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Copy => Some((0, String::new())),
+                    egui::Event::Cut => Some((1, String::new())),
+                    egui::Event::Paste(text) => Some((2, text.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        if self.gesture.is_none() {
+            for (edit, text) in edits {
+                match edit {
+                    0 => {
+                        self.copy_selection(ctx);
+                    }
+                    1 => {
+                        if self.copy_selection(ctx) {
+                            self.remove_selected();
+                        }
+                    }
+                    _ => {
+                        // Text copied elsewhere since replaces what MiniCut copied.
+                        if self
+                            .clipboard
+                            .as_ref()
+                            .is_some_and(|c| c.describe() == text.trim())
+                        {
+                            self.paste();
+                        }
+                    }
+                }
+            }
+        }
         for (key, mods) in keys {
             if self.gesture.is_some() && key != Key::Escape {
                 continue;
@@ -4167,6 +4277,31 @@ impl MiniCut {
                                 if changed {*slot=value/scale;touched.insert(field);}
                             }
                             });
+                            // Speed: main-track clips only, and stills have none.
+                            let moving=item.is_none() && selected.iter().any(|i|!view.clips[*i].still);
+                            if moving {
+                            crate::controls::card(ui, |ui| {
+                            crate::controls::section_heading(ui,if mixed(Field::Speed) {"Speed —"} else {"Speed"});
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x=6.0;
+                                let presets=[0.25_f32,0.5,1.0,1.5,2.0,4.0];
+                                let width=(ui.available_width()-5.0*6.0)/presets.len() as f32;
+                                for speed in presets {
+                                    let on=!mixed(Field::Speed) && (effects.speed-speed).abs()<0.001;
+                                    let label=format!("{}×",speed);
+                                    if crate::controls::quiet_button(ui,&label,on,width)
+                                        .on_hover_text(if speed<1.0 {"Slow motion: the clip gets longer"} else if speed>1.0 {"Faster: the clip gets shorter"} else {"Normal speed"}).clicked() {
+                                        effects.speed=speed;touched.insert(Field::Speed);
+                                    }
+                                }
+                            });
+                            let mut value=effects.speed;
+                            if control(ui,"Speed ×",&mut value,minicut::model::MIN_SPEED..=minicut::model::MAX_SPEED,1.0,mixed(Field::Speed)) {
+                                effects.speed=(value*100.0).round()/100.0;touched.insert(Field::Speed);
+                            }
+                            ui.label(egui::RichText::new("Keeps the same footage and changes how long it plays; later clips move to follow. Sound keeps its pitch.").size(11.0).color(muted()));
+                            });
+                            }
                             crate::controls::card(ui, |ui| {
                             let t=&mut effects.transform;
                             // Heading with the crop icon: double-click it to remove the crop.
@@ -4816,10 +4951,12 @@ impl MiniCut {
                             for px in
                                 wave_rect.left().ceil() as i32..wave_rect.right().floor() as i32
                             {
+                                let speed = clip.speed();
                                 let source_time = |x: f32| {
-                                    model::seconds(clip.source_in - clip_start)
-                                        + (anchor / 30.0)
-                                        + (x - center) as f64 / self.zoom as f64
+                                    model::seconds(clip.source_in)
+                                        + (anchor / 30.0 - model::seconds(clip_start)
+                                            + (x - center) as f64 / self.zoom as f64)
+                                            * speed
                                 };
                                 let peak =
                                     wave.span(source_time(px as f32), source_time(px as f32 + 1.0));
@@ -5135,10 +5272,16 @@ impl MiniCut {
                         } else {
                             scroll.y
                         };
+                        // Scrubbing pauses playback; it carries on from the new spot once the
+                        // fingers (and the scroll's momentum) stop.
+                        let resume = self.playing || self.scrub_resume.is_some();
                         self.seek(
                             self.playhead - (delta / self.zoom * 30.0).round() as Tick,
                             Duration::from_millis(55),
                         );
+                        if resume {
+                            self.scrub_resume = Some(Instant::now());
+                        }
                     }
                 }
                 painter.line_segment(
@@ -5709,6 +5852,7 @@ impl eframe::App for MiniCut {
         self.poll_dialog(ctx);
         self.update_workers(ctx);
         self.shortcuts(ctx);
+        self.resume_after_scrub(ctx);
         self.load_thumbnails(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -5860,6 +6004,8 @@ mod timeline_tests {
             gesture_selection: ClipSelection::default(),
             playhead: 0,
             playing: false,
+            scrub_resume: None,
+            clipboard: None,
             playback: Playback::new(),
             preview: None,
             thumbnails: HashMap::new(),
@@ -6047,6 +6193,121 @@ mod timeline_tests {
         app.playhead = 0;
         app.view_tick = 0.0;
         frame(ctx, app, vec![]);
+    }
+    #[test]
+    fn clips_and_items_are_copied_cut_and_pasted_at_the_playhead() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        reset_view(&ctx, &mut app);
+        let before = app.project.clone();
+        let second = app.project.clips[1].id;
+        app.selection.set(Some(second));
+        frame(&ctx, &mut app, vec![egui::Event::Copy]);
+        // Text copied elsewhere since does not paste the clips.
+        app.playhead = app.project.duration();
+        frame(&ctx, &mut app, vec![egui::Event::Paste("hello".into())]);
+        assert_eq!(app.project, before);
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Paste("MiniCut: 1 clip".into())],
+        );
+        assert_eq!(app.project.clips.len(), 4);
+        let pasted = &app.project.clips[3];
+        assert_eq!((pasted.source_in, pasted.duration), (30, 30));
+        assert_eq!(app.selection.ids, HashSet::from([pasted.id]));
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project, before);
+        // Cut the first clip and paste it mid-way through what is now the first.
+        app.selection.set(Some(app.project.clips[0].id));
+        frame(&ctx, &mut app, vec![egui::Event::Cut]);
+        assert_eq!(app.project.clips.len(), 2);
+        app.playhead = 10;
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Paste("MiniCut: 1 clip".into())],
+        );
+        let spans: Vec<_> = app
+            .project
+            .clips
+            .iter()
+            .map(|c| (c.source_in, c.duration))
+            .collect();
+        assert_eq!(spans, [(30, 10), (0, 60), (40, 20), (0, 60)]);
+        // A track item, with nothing on the main track selected.
+        let id = app.project.alloc_id();
+        app.project.tracks.items.push(minicut::tracks::Item {
+            id,
+            kind: minicut::tracks::Kind::Text,
+            start: 0,
+            duration: 30,
+            source_in: 0,
+            media: None,
+            text: "Title".into(),
+            typography: Default::default(),
+            effects: Default::default(),
+        });
+        app.selection.set(None);
+        app.layers.selected = Some(id);
+        frame(&ctx, &mut app, vec![egui::Event::Copy]);
+        app.playhead = 60;
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Paste("MiniCut: 1 item".into())],
+        );
+        let copy = app.project.tracks.items.last().unwrap();
+        assert_ne!(copy.id, id);
+        assert_eq!(
+            (copy.start, copy.duration, copy.text.as_str()),
+            (60, 30, "Title")
+        );
+        assert_eq!(app.layers.selected, Some(copy.id));
+    }
+    #[test]
+    fn trackpad_scrubbing_pauses_and_playing_resumes_after() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        reset_view(&ctx, &mut app);
+        let (track, _) = ctx.data(|d| {
+            d.get_temp::<(Rect, Rect)>(egui::Id::new("test-track"))
+                .unwrap()
+        });
+        app.playhead = 60;
+        app.playing = true;
+        let scroll = |app: &mut MiniCut| {
+            frame(
+                &ctx,
+                app,
+                vec![
+                    egui::Event::PointerMoved(track.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(-40.0, 0.0),
+                        modifiers: Default::default(),
+                    },
+                ],
+            )
+        };
+        for _ in 0..3 {
+            scroll(&mut app);
+        }
+        assert!(!app.playing && app.scrub_resume.is_some());
+        assert!(app.playhead > 60);
+        // Still scrolling: still paused.
+        app.resume_after_scrub(&ctx);
+        assert!(!app.playing);
+        // Once the trackpad is still, playing carries on from the new spot.
+        app.scrub_resume = Some(Instant::now() - Duration::from_millis(SCRUB_QUIET_MS + 10));
+        let at = app.playhead;
+        app.resume_after_scrub(&ctx);
+        assert!(app.playing && app.scrub_resume.is_none());
+        assert_eq!(app.playhead, at);
+        // Scrubbing while paused stays paused.
+        app.playing = false;
+        scroll(&mut app);
+        assert!(app.scrub_resume.is_none());
     }
     #[test]
     fn arrow_keys_step_frames_and_jump_between_segments() {
@@ -6289,6 +6550,97 @@ mod timeline_tests {
         assert!(app.history.undo(&mut app.project));
         assert_eq!(app.project, before);
         assert!(!app.history.can_undo());
+    }
+    #[test]
+    fn speed_slider_and_text_tabs_work_in_the_panels() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.selection.set(Some(app.project.clips[0].id));
+        app.inspector_tab = Some(false);
+        app.video_tab = VideoTab::Transform;
+        let before = app.project.clone();
+        let none = egui::Modifiers::default();
+        let run = |app: &mut MiniCut, events, text: bool| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 850.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    if text {
+                        app.text_inspector(ctx)
+                    } else {
+                        app.inspector(ctx)
+                    }
+                },
+            );
+        };
+        let slide = |app: &mut MiniCut, label: &str, text: bool| {
+            run(app, vec![], text);
+            let rect = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new(format!("test-control-{label}"))))
+                .unwrap_or_else(|| panic!("no {label}"));
+            let (from, to) = (
+                rect.center(),
+                Pos2::new(rect.right() - 2.0, rect.center().y),
+            );
+            run(
+                app,
+                vec![egui::Event::PointerMoved(from), mouse(from, true, none)],
+                text,
+            );
+            run(app, vec![egui::Event::PointerMoved(to)], text);
+            run(app, vec![mouse(to, false, none)], text);
+            run(app, vec![], text);
+        };
+        // All the way right: 4×, so 60 ticks of footage take 15.
+        slide(&mut app, "Speed ×", false);
+        assert_eq!(app.project.clips[0].effects.speed, 4.0);
+        assert_eq!(app.project.clips[0].duration, 15);
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project, before);
+
+        // A title: the Timing tab holds the fades, the Style tab the opacity.
+        let id = app.project.alloc_id();
+        app.project.tracks.items.push(minicut::tracks::Item {
+            id,
+            kind: minicut::tracks::Kind::Text,
+            start: 0,
+            duration: 90,
+            source_in: 0,
+            media: None,
+            text: "Title".into(),
+            typography: Default::default(),
+            effects: Default::default(),
+        });
+        app.selection.set(None);
+        app.layers.text_selected = Some(id);
+        app.layers.text_panel = true;
+        let tab = |app: &mut MiniCut, name: &str| {
+            run(app, vec![], true);
+            let rect = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new(format!("test-text-tab-{name}"))))
+                .unwrap();
+            let c = rect.center();
+            run(
+                app,
+                vec![egui::Event::PointerMoved(c), mouse(c, true, none)],
+                true,
+            );
+            run(app, vec![mouse(c, false, none)], true);
+        };
+        tab(&mut app, "Timing");
+        assert_eq!(app.layers.text_tab, text::TextTab::Timing);
+        slide(&mut app, "Fade in · s", true);
+        let title = |app: &MiniCut| app.project.tracks.items.last().unwrap().typography.clone();
+        assert!(title(&app).fade_in > 60, "{}", title(&app).fade_in);
+        assert_eq!(app.project.version, 16);
+        tab(&mut app, "Style");
+        assert_eq!(app.layers.text_tab, text::TextTab::Style);
+        assert!(ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("test-control-Opacity %")))
+            .is_some());
     }
     #[test]
     fn inspector_changes_multiple_selected_clips_and_undoes_as_one_edit() {

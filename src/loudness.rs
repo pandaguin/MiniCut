@@ -37,7 +37,7 @@ pub fn key(media: &Media, clip: &Clip) -> String {
         media.proxy.display(),
         media.duration,
         clip.source_in,
-        clip.duration,
+        clip.source_ticks(clip.duration),
         e.eq_on,
         e.equalizer,
         if crate::voice::wanted(e) {
@@ -110,7 +110,8 @@ pub fn measure(media: &Media, clip: &Clip, control: &JobControl) -> Result<Measu
         &mut 0,
         false,
     );
-    let frames = clip.duration as u64 * 1600;
+    // The sound is measured at its own speed: tempo changes leave loudness as it is.
+    let frames = clip.source_ticks(clip.duration) as u64 * 1600;
     let filter = format!(
         "{source},atrim=end_sample={frames},{}[out]",
         clip.effects.audio_filter()

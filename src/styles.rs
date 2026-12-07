@@ -73,7 +73,7 @@ impl Previews {
             let source = if clip.still {
                 clip.source_in
             } else {
-                clip.source_in + clip.duration / 2
+                clip.source_in + clip.source_ticks(clip.duration) / 2
             };
             let looks = looks.to_vec();
             thread::spawn(move || {

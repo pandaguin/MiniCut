@@ -46,7 +46,7 @@ fields! {
     PositionX=>transform.x,false; PositionY=>transform.y,false;
     Crop=>transform.crop,false; CropAspect=>transform.aspect,false;
     FlipH=>transform.flip_h,false; FlipV=>transform.flip_v,false;
-    Stabilize=>stabilize,false;
+    Stabilize=>stabilize,false; Speed=>speed,false;
 }
 
 pub fn apply(
@@ -62,12 +62,24 @@ pub fn apply(
         .map(|m| m.id)
         .collect();
     let mut changed = false;
+    // Speed changes a clip's length, so it goes through the project.
+    if fields.contains(&Field::Speed) {
+        let main: Vec<u64> = project
+            .clips
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        for id in main {
+            changed |= project.set_speed(id, values.speed);
+        }
+    }
     for clip in &mut project.clips {
         if !ids.contains(&clip.id) {
             continue;
         }
         for field in fields {
-            if field.audio() && !audio_media.contains(&clip.media_id) {
+            if *field == Field::Speed || field.audio() && !audio_media.contains(&clip.media_id) {
                 continue;
             }
             if !field.same(&clip.effects, values) {
@@ -83,7 +95,8 @@ pub fn apply(
         }
         let sound = item.media.is_some_and(|m| audio_media.contains(&m));
         for field in fields {
-            if field.audio() && !sound {
+            // Speed is for the main track only.
+            if *field == Field::Speed || field.audio() && !sound {
                 continue;
             }
             if !field.same(&item.effects, values) {
@@ -235,6 +248,7 @@ mod tests {
             flip_v: true,
         };
         values.stabilize = crate::stabilize::Level::Standard;
+        values.speed = 2.0;
         values.grading.wheels = [Wheel {
             hue: 230.0,
             saturation: 0.4,

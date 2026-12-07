@@ -3,6 +3,40 @@ use minicut::tracks::{
     title_size, Backdrop, Decoration, Item, Kind, TextAlignment, Typography, FONTS, TEXT_STYLES,
 };
 
+/// The text panel's tabs: what it says, how it looks, where it sits, and when it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TextTab {
+    #[default]
+    Text,
+    Style,
+    Layout,
+    Timing,
+}
+impl TextTab {
+    const ALL: [(Self, &'static str, &'static str); 4] = [
+        (
+            Self::Text,
+            "Text",
+            "The words, and a ready-made style to start from",
+        ),
+        (
+            Self::Style,
+            "Style",
+            "Font, size, color, background and decoration",
+        ),
+        (
+            Self::Layout,
+            "Layout",
+            "Alignment and where the title sits in the frame",
+        ),
+        (
+            Self::Timing,
+            "Timing",
+            "When the title shows, and how it fades in and out",
+        ),
+    ];
+}
+
 impl MiniCut {
     pub(super) fn add_title(&mut self, time: Tick) {
         if let Some(before) = self.layers.text_before.take() {
@@ -87,7 +121,22 @@ impl MiniCut {
                         ).clicked();
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let width = (ui.available_width() - 24.0) / 4.0;
+                    for (tab, name, tip) in TextTab::ALL {
+                        let r = crate::controls::quiet_button(ui, name, self.layers.text_tab == tab, width)
+                            .on_hover_text(tip);
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(format!("test-text-tab-{name}")), r.rect));
+                        if r.clicked() {
+                            self.layers.text_tab = tab;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let tab = self.layers.text_tab;
                 egui::ScrollArea::vertical()
                     .id_salt("text-controls")
                     .auto_shrink([false, false])
@@ -119,6 +168,7 @@ impl MiniCut {
                             ).clicked();
                             ui.add_space(8.0);
                         }
+                        if tab == TextTab::Text {
                         crate::controls::card(ui, |ui| {
                         text_section(ui, "Content");
                         ui.add(
@@ -155,7 +205,8 @@ impl MiniCut {
                             });
                         }
                         });
-                        ui.add_space(2.0);
+                        }
+                        if tab == TextTab::Style {
                         crate::controls::card(ui, |ui| {
                         text_section(ui, "Typography");
                         egui::ComboBox::from_id_salt("title-font")
@@ -177,6 +228,10 @@ impl MiniCut {
                             });
                         });
                         ui.checkbox(&mut d.typography.shadow, "Shadow");
+                        let mut opacity = d.typography.opacity * 100.0;
+                        if control(ui, "Opacity %", &mut opacity, 0.0..=100.0, 100.0, false) {
+                            d.typography.opacity = (opacity / 100.0).clamp(0.0, 1.0);
+                        }
                         });
                         ui.add_space(2.0);
                         crate::controls::card(ui, |ui| {
@@ -195,6 +250,15 @@ impl MiniCut {
                                 }
                             }
                         });
+                        if d.typography.background != Backdrop::None {
+                            let mut opacity = d.typography.background_opacity * 100.0;
+                            let changed = ui.push_id("background-opacity", |ui| {
+                                control(ui, "Opacity %", &mut opacity, 0.0..=100.0, 100.0, false)
+                            }).inner;
+                            if changed {
+                                d.typography.background_opacity = (opacity / 100.0).clamp(0.0, 1.0);
+                            }
+                        }
                         ui.add_space(6.0);
                         text_section(ui, "Decoration");
                         ui.horizontal(|ui| {
@@ -212,7 +276,8 @@ impl MiniCut {
                             }
                         });
                         });
-                        ui.add_space(2.0);
+                        }
+                        if tab == TextTab::Layout {
                         crate::controls::card(ui, |ui| {
                         text_section(ui, "Alignment");
                         ui.horizontal(|ui| {
@@ -250,7 +315,8 @@ impl MiniCut {
                                 .size(11.0).color(muted()),
                         );
                         });
-                        ui.add_space(2.0);
+                        }
+                        if tab == TextTab::Timing {
                         crate::controls::card(ui, |ui| {
                         text_section(ui, "Timing");
                         egui::Grid::new("title-timing")
@@ -277,13 +343,37 @@ impl MiniCut {
                                         .suffix(" s"),
                                 ).changed() {
                                     d.duration = model::ticks(duration).max(1);
+                                    // Fades never last longer than the title.
+                                    let t = &mut d.typography;
+                                    t.fade_out = t.fade_out.min(d.duration);
+                                    t.fade_in = t.fade_in.min(d.duration - t.fade_out);
                                 }
                                 ui.end_row();
                             });
+                        });
+                        crate::controls::card(ui, |ui| {
+                        text_section(ui, "Fades");
+                        let max = d.duration.min(minicut::transitions::MAX_DURATION);
+                        let t = &mut d.typography;
+                        let mut fade_in = model::seconds(t.fade_in) as f32;
+                        if control(ui, "Fade in · s", &mut fade_in, 0.0..=model::seconds(max) as f32, 0.0, false) {
+                            t.fade_in = model::ticks(fade_in as f64).clamp(0, max);
+                            t.fade_out = t.fade_out.min(d.duration - t.fade_in);
+                        }
+                        let mut fade_out = model::seconds(t.fade_out) as f32;
+                        if control(ui, "Fade out · s", &mut fade_out, 0.0..=model::seconds(max) as f32, 0.0, false) {
+                            t.fade_out = model::ticks(fade_out as f64).clamp(0, max);
+                            t.fade_in = t.fade_in.min(d.duration - t.fade_out);
+                        }
+                        ui.label(
+                            egui::RichText::new("The title appears and disappears gradually instead of cutting in and out.")
+                                .size(11.0).color(muted()),
+                        );
+                        });
                         if let Err(error) = self.project.tracks.validate_item(&self.project, d) {
                             ui.colored_label(Color32::LIGHT_RED, error);
                         }
-                        });
+                        }
                         ui.add_space(2.0);
                         remove = crate::controls::quiet_button(
                             ui, "Remove text", false, ui.available_width(),
@@ -302,8 +392,15 @@ impl MiniCut {
                 if self.layers.text_before.is_none() {
                     self.layers.text_before = Some(self.project.clone());
                 }
+                // Fades and transparency are format 16: older versions would show the title
+                // without them.
+                let t = &item.typography;
+                let fades = t.fade_in > 0
+                    || t.fade_out > 0
+                    || t.opacity < 1.0
+                    || t.background_opacity < 1.0;
                 self.project.tracks.items[index] = item;
-                self.project.version = self.project.version.max(14);
+                self.project.version = self.project.version.max(if fades { 16 } else { 14 });
                 self.dirty_at = Some(Instant::now());
                 self.request_preview(Duration::from_millis(35));
             }

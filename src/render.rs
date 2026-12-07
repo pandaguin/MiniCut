@@ -167,10 +167,13 @@ impl Plan {
             }
             // A still decodes its one frame and holds it.
             let still=input.clip.still;
-            let desired=if still {input.clip.source_in as f64} else {input.clip.source_in as f64+input.local as f64+offset};
+            let speed=input.clip.speed();
+            let desired=input.clip.source_at(input.local as f64+offset);
             let start=desired.clamp(0.0,(input.media.duration as f64-30.0/rate.value()).max(0.0));
-            let lead=if still {0} else {((-desired).max(0.0)*rate.value()/30.0).ceil().min((frames-1).max(0) as f64) as i64};
+            let lead=if still {0} else {((-desired).max(0.0)/speed*rate.value()/30.0).ceil().min((frames-1).max(0) as f64) as i64};
             let hold=if still {"trim=end_frame=1,"} else {""};
+            // A faster clip shows its frames for less time: retime before picking frames.
+            let pts=if speed==1.0 {"setpts=PTS-STARTPTS".to_string()} else {format!("setpts=(PTS-STARTPTS)/{speed}")};
             let grade=crate::grading::video_filter(&input.clip.effects)?;
             let (w,h)=(self.width,self.height);
             // Crop boxes apply to the fitted picture; the warp moves the whole padded frame.
@@ -181,9 +184,9 @@ impl Plan {
                 _ => String::new(),
             };
             let filter=if self.export {
-                format!("setpts=PTS-STARTPTS,fps={},{hold}{tone_map}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,{grade},{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone",rate.ffmpeg())
+                format!("{pts},fps={},{hold}{tone_map}scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,{grade},{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone",rate.ffmpeg())
             } else {
-                format!("setpts=PTS-STARTPTS,fps=30,{hold}{grade},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone")
+                format!("{pts},fps=30,{hold}{grade},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,{crop},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{warp},setsar=1,tpad=start={lead}:start_mode=clone:stop={frames}:stop_mode=clone")
             };
             let mut command=Command::new(tool("ffmpeg"));
             let (source,threads)=if self.export {(&input.media.original,"0")} else {(&input.media.proxy,"2")};
@@ -212,11 +215,7 @@ impl Plan {
             },
         };
         let level = input.clip.effects.stabilize;
-        let tick = if input.clip.still {
-            input.clip.source_in as f64
-        } else {
-            input.clip.source_in as f64 + input.local as f64 + offset
-        };
+        let tick = input.clip.source_at(input.local as f64 + offset);
         if let Some(mut c) = crate::stabilize::correction(&input.media, level, tick) {
             // The picture is flipped before the correction is applied.
             let t = &input.clip.effects.transform;
@@ -277,7 +276,14 @@ impl Plan {
             }
         }
         if let Some(text) = &self.title {
-            crate::tracks::paint_title(text, self.width, self.height, first);
+            let local = (self.start - text.start) as f64 + offset;
+            crate::tracks::paint_title_faded(
+                text,
+                self.width,
+                self.height,
+                first,
+                text.title_opacity(local),
+            );
         }
     }
     /// Decodes this span's sound before dynamics: two channels per input, starting with up to
@@ -292,11 +298,12 @@ impl Plan {
         for (i, input) in self.inputs.iter().chain(self.extra.iter()).enumerate() {
             let warm = warm_up(input);
             // Where decoding starts in the source, and the silence before it.
-            let start = input.clip.source_in + input.local - warm;
+            let speed = input.clip.speed();
+            let start = input.clip.source_in + input.clip.source_ticks(input.local - warm);
             let silent = !input.media.has_audio
                 || input.clip.still
                 || start >= input.media.duration
-                || start + self.remaining() + warm <= 0;
+                || start + input.clip.source_ticks(self.remaining() + warm) <= 0;
             let source = if silent {
                 command.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
                 next += 1;
@@ -311,10 +318,16 @@ impl Plan {
                     self.export,
                 )
             };
-            let lead = (WARM_UP - warm) * 1600 + if silent { 0 } else { (-start).max(0) * 1600 };
+            let before = if silent {
+                0
+            } else {
+                ((-start).max(0) as f64 / speed).round() as Tick
+            };
+            let lead = (WARM_UP - warm + before) * 1600;
             filters.push(format!(
-                "{source},{},aresample=48000,aformat=sample_fmts=flt:channel_layouts=stereo,\
+                "{source}{},{},aresample=48000,aformat=sample_fmts=flt:channel_layouts=stereo,\
                  adelay={lead}S:all=1,apad,atrim=end_sample={frames}[a{i}]",
+                tempo(speed),
                 input.clip.effects.audio_filter()
             ));
         }
@@ -421,4 +434,24 @@ impl Plan {
 const WARM_UP: Tick = 15;
 fn warm_up(input: &Input) -> Tick {
     input.local.clamp(0, WARM_UP)
+}
+
+/// Filters that play sound `speed` times as fast at the same pitch. `atempo` takes 0.5–2
+/// per stage, so wider speeds chain two.
+pub fn tempo(speed: f64) -> String {
+    if (speed - 1.0).abs() < 1e-6 {
+        return String::new();
+    }
+    let mut stages = Vec::new();
+    let mut rest = speed;
+    while rest > 2.0 {
+        stages.push(2.0);
+        rest /= 2.0;
+    }
+    while rest < 0.5 {
+        stages.push(0.5);
+        rest /= 0.5;
+    }
+    stages.push(rest);
+    stages.iter().map(|s| format!(",atempo={s}")).collect()
 }

@@ -23,6 +23,7 @@ pub(super) struct LayerUi {
     focus: Option<Kind>,
     pub(super) text_panel: bool,
     pub(super) text_selected: Option<u64>,
+    pub(super) text_tab: super::text::TextTab,
     pub(super) text_drag: Option<(Project, Pos2, [f32; 2])>,
     pub(super) text_before: Option<Project>,
     pub(super) automation: bool,

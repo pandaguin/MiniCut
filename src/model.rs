@@ -49,7 +49,13 @@ pub struct Effects {
     pub loudness_target: crate::dynamics::Target,
     pub transform: crate::transform::Transform,
     pub stabilize: crate::stabilize::Level,
+    /// Playback speed of a main-track clip: 2 plays twice as fast, 0.5 at half speed. Sound
+    /// keeps its pitch. Changed with [`Project::set_speed`], which also rescales the clip.
+    pub speed: f32,
 }
+/// Slowest and fastest clip speeds.
+pub const MIN_SPEED: f32 = 0.25;
+pub const MAX_SPEED: f32 = 4.0;
 impl Default for Effects {
     fn default() -> Self {
         Self {
@@ -81,6 +87,7 @@ impl Default for Effects {
             loudness_target: Default::default(),
             transform: Default::default(),
             stabilize: Default::default(),
+            speed: 1.0,
         }
     }
 }
@@ -120,6 +127,7 @@ impl Effects {
         clamp(&mut self.compressor_amount, 0.0, 1.0, 0.5);
         clamp(&mut self.limiter_gain_db, 0.0, 18.0, 0.0);
         clamp(&mut self.ceiling_db, -12.0, 0.0, -1.0);
+        clamp(&mut self.speed, MIN_SPEED, MAX_SPEED, 1.0);
         self.grading.sanitize();
         self.transform.sanitize();
         self.equalizer.sanitize();
@@ -249,6 +257,29 @@ pub struct Clip {
     /// A still frame: shows the frame at `source_in` for its whole duration, without sound.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still: bool,
+}
+
+impl Clip {
+    /// How fast the clip plays its source; a still has no speed.
+    pub fn speed(&self) -> f64 {
+        if self.still {
+            1.0
+        } else {
+            self.effects.speed.clamp(MIN_SPEED, MAX_SPEED) as f64
+        }
+    }
+    /// Source ticks played in `ticks` of the timeline.
+    pub fn source_ticks(&self, ticks: Tick) -> Tick {
+        (ticks as f64 * self.speed()).round() as Tick
+    }
+    /// Source position, in ticks, `local` timeline ticks into the clip.
+    pub fn source_at(&self, local: f64) -> f64 {
+        if self.still {
+            self.source_in as f64
+        } else {
+            self.source_in as f64 + local * self.speed()
+        }
+    }
 }
 
 /// Default length of a still frame added with F: 1.5 s.
@@ -450,7 +481,7 @@ impl Project {
         let mut right = self.clips[index].clone();
         right.id = self.alloc_id();
         if !right.still {
-            right.source_in += offset;
+            right.source_in += right.source_ticks(offset);
         }
         right.duration -= offset;
         right.transitions.fade_in = 0;
@@ -591,7 +622,7 @@ impl Project {
                 let frame = if c.still {
                     c.source_in
                 } else {
-                    c.source_in + time - start
+                    c.source_in + c.source_ticks(time - start)
                 };
                 if time > start && self.split(time) {
                     (c, frame, i + 1)
@@ -604,7 +635,7 @@ impl Project {
                 let frame = if c.still {
                     c.source_in
                 } else {
-                    c.source_in + c.duration - 1
+                    c.source_in + c.source_ticks(c.duration) - 1
                 };
                 (c, frame, self.clips.len())
             }
@@ -686,17 +717,19 @@ impl Project {
                 delta.clamp(1 - clip.duration, MAX_STILL - clip.duration)
             }
         } else if left {
-            delta.clamp(-clip.source_in, clip.duration - 1)
+            // In timeline ticks: a faster clip reaches the source start sooner.
+            let speed = clip.speed();
+            let earliest = -((clip.source_in as f64 / speed).floor() as Tick);
+            delta.clamp(earliest, clip.duration - 1)
         } else {
-            delta.clamp(
-                1 - clip.duration,
-                media_end - clip.source_in - clip.duration,
-            )
+            let longest = ((media_end - clip.source_in) as f64 / clip.speed()).floor() as Tick;
+            delta.clamp(1 - clip.duration, longest - clip.duration)
         };
         let clip = &mut self.clips[index];
         if left {
             if !clip.still {
-                clip.source_in += applied;
+                let moved = clip.source_ticks(applied);
+                clip.source_in = (clip.source_in + moved).max(0);
             }
             clip.duration -= applied;
         } else {
@@ -704,6 +737,41 @@ impl Project {
         }
         crate::transitions::reconcile(self);
         Some(applied)
+    }
+    /// Plays a main-track clip at `speed`, keeping the stretch of source it shows: at 2× it
+    /// takes half as long on the timeline, and the clips after it ripple. Returns whether it
+    /// changed. A still has no speed.
+    pub fn set_speed(&mut self, id: u64, speed: f32) -> bool {
+        let speed = if speed.is_finite() {
+            speed.clamp(MIN_SPEED, MAX_SPEED)
+        } else {
+            1.0
+        };
+        let Some(index) = self.clips.iter().position(|c| c.id == id) else {
+            return false;
+        };
+        let clip = &self.clips[index];
+        let Some(media_end) = self.media(clip.media_id).map(|m| m.duration) else {
+            return false;
+        };
+        if clip.still || clip.effects.speed == speed {
+            return false;
+        }
+        let span = clip.source_ticks(clip.duration);
+        let mut duration = ((span as f64 / speed as f64).round() as Tick).max(1);
+        // Never past the end of the source.
+        while duration > 1
+            && clip.source_in + (duration as f64 * speed as f64).round() as Tick > media_end
+        {
+            duration -= 1;
+        }
+        let clip = &mut self.clips[index];
+        clip.effects.speed = speed;
+        clip.duration = duration;
+        // Speed is format 15: older versions would play these clips at normal speed.
+        self.version = self.version.max(15);
+        crate::transitions::reconcile(self);
+        true
     }
     pub fn delete_clip(&mut self, id: u64) -> Option<Tick> {
         let mut start = 0;
@@ -721,7 +789,7 @@ impl Project {
         None
     }
     pub fn validate(&mut self) -> Result<(), String> {
-        if !(1..=14).contains(&self.version) {
+        if !(1..=16).contains(&self.version) {
             return Err("This project uses a different MiniCut version.".into());
         }
         if self.media.len() > 10_000 || self.clips.len() > 100_000 {
@@ -746,7 +814,7 @@ impl Project {
                 clip.source_in < media.duration && clip.duration <= MAX_STILL
             } else {
                 clip.source_in
-                    .checked_add(clip.duration)
+                    .checked_add(clip.source_ticks(clip.duration))
                     .is_some_and(|end| end <= media.duration)
             };
             if !ids.insert(clip.id) || clip.source_in < 0 || clip.duration < 1 || !range {
@@ -864,6 +932,39 @@ mod tests {
         });
         p.append(id);
         p
+    }
+    #[test]
+    fn speed_rescales_a_clip_and_keeps_its_footage() {
+        let mut p = project();
+        p.split(100);
+        let (a, b) = (p.clips[0].id, p.clips[1].id);
+        // Twice as fast: the first 100 ticks of source now take 50, and the rest ripples.
+        assert!(p.set_speed(a, 2.0));
+        assert_eq!((p.clips[0].duration, p.clips[0].effects.speed), (50, 2.0));
+        assert_eq!(p.clips[1].source_in, 100);
+        assert_eq!(p.duration(), 250);
+        assert_eq!(p.version, 15);
+        // Splitting halfway cuts the source halfway too.
+        p.split(25);
+        assert_eq!((p.clips[1].source_in, p.clips[1].duration), (50, 25));
+        // Half speed doubles the length; the source end is never passed.
+        assert!(p.set_speed(b, 0.5));
+        let last = p.clips.last().unwrap();
+        assert_eq!((last.source_in, last.duration), (100, 400));
+        let id = last.id;
+        assert!(p.validate().is_ok());
+        // Trimming the right edge stops at the end of the footage.
+        p.trim_edge(id, false, 1000);
+        assert_eq!(p.clips.last().unwrap().duration, 400);
+        p.trim_edge(id, true, 40);
+        let last = p.clips.last().unwrap();
+        assert_eq!((last.source_in, last.duration), (120, 360));
+        // Out-of-range speeds are clamped and reload as they were saved.
+        assert!(p.set_speed(a, 100.0));
+        assert_eq!(p.clips[0].effects.speed, MAX_SPEED);
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.clips[0].effects.speed, MAX_SPEED);
     }
     #[test]
     fn insert_clip_goes_to_the_nearest_cut_and_images_become_stills() {

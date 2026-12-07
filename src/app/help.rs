@@ -46,7 +46,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("⌘↑ / ⌘↓", "Start / end of the timeline"),
             ("Home / End", "Start / end of the timeline"),
             ("Click the timeline", "Seek there"),
-            ("Scroll the timeline", "Move it beneath the playhead"),
+            ("Scroll the timeline", "Move it beneath the playhead; playing pauses while you scroll and carries on when you stop"),
             ("Escape", "Stop playback"),
         ],
         tips: &[
@@ -68,6 +68,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("Delete", "Remove the selected clips and close the gaps"),
             ("Drag a bottom corner", "Trim, or drag outward to restore footage"),
             ("F", "Hold the frame at the playhead for 1.5 s"),
+            ("⌘C / ⌘X / ⌘V", "Copy, cut and paste the selected clips at the playhead"),
             ("Escape", "Cancel a trim while dragging"),
         ],
         tips: &[
@@ -125,6 +126,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("Drag the left end", "Trim the start, or drag left to fill empty space first"),
             ("D", "Split the selected item at the playhead"),
             ("Delete", "Remove the selected item"),
+            ("⌘C / ⌘X / ⌘V", "Copy, cut and paste the selected item; the copy goes at the playhead"),
             ("Escape", "Cancel a move or trim while dragging"),
             ("Drag text on the preview", "Position a title"),
         ],
@@ -133,6 +135,7 @@ pub(super) const SECTIONS: &[Section] = &[
             "Lengthening never overlaps: later items on the track move right to make room.",
             "Top-track footage covers the picture while the main sound keeps playing.",
             "With a top-track or music item selected, the Video and Audio panels edit that item.",
+            "The Text panel has four tabs: Text for the words and ready-made styles, Style for the look and its transparency, Layout for placement, and Timing for when it shows and how it fades.",
         ],
     },
     Section {
@@ -168,6 +171,7 @@ pub(super) const SECTIONS: &[Section] = &[
             "The frame shape applies to the preview and the export. Clips of another shape get black bars until you Fill them.",
             "Fill zooms a picture until it covers the frame, such as a 16:9 video in a 9:16 frame.",
             "Styles thumbnails preview each look on a frame from the selected clip.",
+            "Speed, under Transform, plays a clip from 0.25× to 4×. It keeps the same footage, so the clip gets shorter or longer and the clips after it move. Sound keeps its pitch.",
         ],
     },
     Section {

@@ -27,6 +27,15 @@ impl Item {
     pub fn end(&self) -> Tick {
         self.start.saturating_add(self.duration)
     }
+    /// How visible a title is `local` ticks after it starts, with its fades.
+    pub fn title_opacity(&self, local: f64) -> f32 {
+        let fades = crate::transitions::Transitions {
+            fade_in: self.typography.fade_in,
+            fade_out: self.typography.fade_out,
+            ..Default::default()
+        };
+        crate::transitions::opacity_at(fades, local, self.duration).clamp(0.0, 1.0)
+    }
     /// This item seen as a clip, for rendering and the inspector.
     pub fn as_clip(&self, p: &Project) -> Option<crate::model::Clip> {
         let media = p.media(self.media?)?;
@@ -55,6 +64,13 @@ pub struct Typography {
     pub background: Backdrop,
     pub decoration: Decoration,
     pub alignment: TextAlignment,
+    /// Ticks the title takes to appear and to disappear.
+    pub fade_in: Tick,
+    pub fade_out: Tick,
+    /// How solid the lettering (with its shadow and decoration) and the background are,
+    /// from 0 (invisible) to 1.
+    pub opacity: f32,
+    pub background_opacity: f32,
 }
 impl Default for Typography {
     fn default() -> Self {
@@ -70,6 +86,10 @@ impl Default for Typography {
             background: Backdrop::None,
             decoration: Decoration::None,
             alignment: TextAlignment::Center,
+            fade_in: 0,
+            fade_out: 0,
+            opacity: 1.0,
+            background_opacity: 1.0,
         }
     }
 }
@@ -310,6 +330,11 @@ impl Tracks {
                     .iter()
                     .any(|x| !x.is_finite() || !(0.0..=1.0).contains(x))
                 || item.typography.font >= FONTS.len()
+                || !(0.0..=1.0).contains(&item.typography.opacity)
+                || !(0.0..=1.0).contains(&item.typography.background_opacity)
+                || item.typography.fade_in < 0
+                || item.typography.fade_out < 0
+                || item.typography.fade_in + item.typography.fade_out > item.duration
             {
                 return Err("Use up to 256 characters and valid text settings.".into());
             }
@@ -365,6 +390,22 @@ impl Tracks {
 }
 
 /// Sparse antialiased title mask shared by preview and export.
+/// Paints a title at `opacity`, for its fades: blended over the frame below.
+pub fn paint_title_faded(item: &Item, w: usize, h: usize, rgb: &mut [u8], opacity: f32) {
+    if opacity <= 0.0 {
+        return;
+    }
+    if opacity >= 1.0 {
+        return paint_title(item, w, h, rgb);
+    }
+    let below = rgb.to_vec();
+    paint_title(item, w, h, rgb);
+    for (c, b) in rgb.iter_mut().zip(below) {
+        if *c != b {
+            *c = (b as f32 + (*c as f32 - b as f32) * opacity).round() as u8;
+        }
+    }
+}
 pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
     use ab_glyph::{point, Font, FontRef, ScaleFont};
     type Mask = (String, Typography, usize, usize, Vec<(usize, u8)>);
@@ -413,8 +454,24 @@ pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
             let top = style.position[1] * h as f32 - layout.height / 2.;
             let bounds = [left, top, layout.width, layout.height];
             match style.background {
-                Backdrop::Black => paint_box(rgb, w, h, bounds, h as f32 * 0.012, [12, 12, 14]),
-                Backdrop::White => paint_box(rgb, w, h, bounds, h as f32 * 0.012, [250, 248, 244]),
+                Backdrop::Black => paint_box(
+                    rgb,
+                    w,
+                    h,
+                    bounds,
+                    h as f32 * 0.012,
+                    [12, 12, 14],
+                    style.background_opacity,
+                ),
+                Backdrop::White => paint_box(
+                    rgb,
+                    w,
+                    h,
+                    bounds,
+                    h as f32 * 0.012,
+                    [250, 248, 244],
+                    style.background_opacity,
+                ),
                 Backdrop::None => {}
             }
             match style.decoration {
@@ -433,6 +490,7 @@ pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
                     ],
                     0.,
                     style.color,
+                    style.opacity,
                 ),
                 Decoration::Accent => paint_box(
                     rgb,
@@ -446,6 +504,7 @@ pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
                     ],
                     0.,
                     [232, 188, 109],
+                    style.opacity,
                 ),
                 Decoration::None => {}
             }
@@ -462,7 +521,7 @@ pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
             for &(i, a) in &cache.as_ref().unwrap().4 {
                 if let Some(pixel) = rgb.get_mut(i + shift..i + shift + 3) {
                     for (c, color) in pixel.iter_mut().zip(style.color) {
-                        let alpha = a as u32;
+                        let alpha = (a as f32 * style.opacity.clamp(0.0, 1.0)).round() as u32;
                         *c = (((*c as u32) * (255 - alpha)
                             + if shadow { 0 } else { color as u32 * alpha })
                             / 255) as u8;
@@ -474,18 +533,31 @@ pub fn paint_title(item: &Item, w: usize, h: usize, rgb: &mut [u8]) {
 }
 
 // Rasterize only the title's small occupied area, at the actual output resolution.
-fn paint_box(rgb: &mut [u8], w: usize, h: usize, bounds: [f32; 4], radius: f32, color: [u8; 3]) {
+fn paint_box(
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    bounds: [f32; 4],
+    radius: f32,
+    color: [u8; 3],
+    opacity: f32,
+) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity == 0.0 {
+        return;
+    }
     let [left, top, width, height] = bounds;
     let radius = radius.min(width / 2.).min(height / 2.);
     for y in (top.floor().max(0.) as usize)..((top + height).ceil().max(0.) as usize).min(h) {
         for x in (left.floor().max(0.) as usize)..((left + width).ceil().max(0.) as usize).min(w) {
             let dx = ((x as f32 + 0.5 - left - width / 2.).abs() - width / 2. + radius).max(0.);
             let dy = ((y as f32 + 0.5 - top - height / 2.).abs() - height / 2. + radius).max(0.);
-            let alpha = if radius == 0. {
-                1.
-            } else {
-                (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.)
-            };
+            let alpha = opacity
+                * if radius == 0. {
+                    1.
+                } else {
+                    (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.)
+                };
             for (c, value) in rgb[(y * w + x) * 3..(y * w + x) * 3 + 3]
                 .iter_mut()
                 .zip(color)
@@ -574,6 +646,57 @@ mod text_tests {
             };
             assert!(difference <= 2.0, "{alignment:?}: {difference}");
         }
+    }
+    #[test]
+    fn titles_fade_in_and_out() {
+        let mut item = Item {
+            id: 1,
+            kind: Kind::Text,
+            start: 100,
+            duration: 60,
+            source_in: 0,
+            media: None,
+            text: "Fade".into(),
+            typography: Typography {
+                fade_in: 15,
+                fade_out: 30,
+                ..Default::default()
+            },
+            effects: Default::default(),
+        };
+        assert_eq!(item.title_opacity(0.0), 0.0);
+        assert_eq!(item.title_opacity(14.0), 1.0);
+        assert!((item.title_opacity(7.0) - 0.5).abs() < 0.01);
+        assert_eq!(item.title_opacity(30.0), 1.0);
+        assert_eq!(item.title_opacity(59.0), 0.0);
+        // Painted at half opacity, white text lands halfway between the frame and white.
+        item.typography.shadow = false;
+        let brightest_of = |item: &Item, opacity| {
+            let mut frame = vec![0; 320 * 180 * 3];
+            paint_title_faded(item, 320, 180, &mut frame, opacity);
+            *frame.iter().max().unwrap()
+        };
+        let full = brightest_of(&item, 1.0) as i32;
+        assert_eq!(brightest_of(&item, 0.0), 0);
+        assert!(full > 200);
+        assert!((brightest_of(&item, 0.5) as i32 - full / 2).abs() <= 1);
+        // Half-transparent lettering and an invisible background.
+        item.typography.opacity = 0.5;
+        assert!((brightest_of(&item, 1.0) as i32 - full / 2).abs() <= 1);
+        item.typography.opacity = 1.0;
+        item.typography.background = Backdrop::White;
+        item.typography.background_opacity = 0.0;
+        assert_eq!(brightest_of(&item, 1.0) as i32, full);
+        item.typography.background_opacity = 1.0;
+        let mut frame = vec![0; 320 * 180 * 3];
+        paint_title(&item, 320, 180, &mut frame);
+        assert!(frame.as_chunks::<3>().0.contains(&[250, 248, 244]));
+        item.typography.background = Backdrop::None;
+        // Fades longer than the title are refused.
+        let p = Project::default();
+        assert!(p.tracks.validate_item(&p, &item).is_ok());
+        item.typography.fade_in = 31;
+        assert!(p.tracks.validate_item(&p, &item).is_err());
     }
     #[test]
     fn backgrounds_subtitles_and_decorations_render_inside_the_drag_bounds() {

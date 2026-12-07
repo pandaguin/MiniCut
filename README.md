@@ -57,7 +57,7 @@ Import videos, photos and sound files with **+**, ⌘I or by dropping them on th
 
 Three extra tracks open from the icons beside the timeline:
 
-- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds and alignment. Drag a title on the preview to place it.
+- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Drag a title on the preview to place it.
 - **Top track (B-roll):** cut-aways that cover the picture while the main sound keeps playing.
 - **Music:** a soundtrack under your clips, with **volume points** to duck it under speech.
 
@@ -74,7 +74,7 @@ The **Video** panel has six tabs:
 | **Adjust** | Exposure, brightness, contrast, highlights, shadows, saturation, vibrance, warmth, tint, sharpen, denoise and vignette |
 | **Styles** | Film looks with live thumbnails, including eight DAEDAL film and black-and-white looks, plus your own `.cube` LUTs |
 | **Color** | Color wheels for the whole picture, shadows, midtones and highlights |
-| **Transform** | Flip, fill, size, rotation, position and crop with aspect-ratio presets, also directly on the preview |
+| **Transform** | Flip, fill, size, rotation, position, speed (0.25× to 4×, sound keeps its pitch) and crop with aspect-ratio presets, also directly on the preview |
 | **Stabilize** | Smooths camera shake at three strengths |
 | **Transitions** | Fades from and to black, and crossfades between clips |
 
@@ -162,7 +162,7 @@ The playhead stays in the middle of the timeline and the footage moves beneath i
 | ⌘↑ / ⌘↓ | Start / end of the timeline |
 | Home / End | Start / end of the timeline |
 | Click the timeline | Seek there |
-| Scroll the timeline | Move it beneath the playhead |
+| Scroll the timeline | Move it beneath the playhead; playing pauses while you scroll and carries on when you stop |
 | Escape | Stop playback |
 
 **Tips**
@@ -186,6 +186,7 @@ Every deletion ripples: the clips after it move up to close the gap. Splits keep
 | Delete | Remove the selected clips and close the gaps |
 | Drag a bottom corner | Trim, or drag outward to restore footage |
 | F | Hold the frame at the playhead for 1.5 s |
+| ⌘C / ⌘X / ⌘V | Copy, cut and paste the selected clips, or a selected text, top or music item, at the playhead |
 | Escape | Cancel a trim while dragging |
 
 **Tips**

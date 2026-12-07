@@ -11,6 +11,7 @@ pub mod transitions;
 pub mod waveform;
 
 pub mod adjustments;
+pub mod clipboard;
 pub mod export;
 pub mod jobs;
 pub mod loudness;
