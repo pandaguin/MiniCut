@@ -96,6 +96,7 @@ pub(super) const SECTIONS: &[Section] = &[
         intro: "The library lists everything you import. Videos are also added to the end of the timeline; images and sound wait in the library until you place them.",
         keys: &[
             ("+ beside Media", "Import (or drop files onto the window)"),
+            ("Folder beside Media · ⇧⌘I", "Import everything in a folder and its subfolders"),
             ("Click", "Select an item"),
             ("Drag onto the timeline", "Place it: at the nearest cut on the main track, where you drop it on the others"),
             ("Double-click", "Add it at the end of the main track"),

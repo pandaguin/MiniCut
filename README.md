@@ -51,7 +51,7 @@ Requires a Mac with Apple silicon and macOS 12 or newer.
 
 ### Media library
 
-Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. Videos go straight onto the timeline; photos and audio wait in the library until you drag them where you want them. Works directly from external drives: originals stay where they are.
+Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. To bring in a whole card or shoot folder, use the folder button beside **+** (⇧⌘I) or drop the folder itself: MiniCut imports every video, photo and sound file inside it and its subfolders, in name order, and skips everything else. Videos go straight onto the timeline; photos and audio wait in the library until you drag them where you want them. Works directly from external drives: originals stay where they are.
 
 ### Titles, B-roll and music
 
@@ -218,6 +218,7 @@ The library lists everything you import. Videos are also added to the end of the
 | Keys | What it does |
 |---|---|
 | + beside Media | Import (or drop files onto the window) |
+| Folder beside Media · ⇧⌘I | Import everything in a folder and its subfolders |
 | Click | Select an item |
 | Drag onto the timeline | Place it: at the nearest cut on the main track, where you drop it on the others |
 | Double-click | Add it at the end of the main track |

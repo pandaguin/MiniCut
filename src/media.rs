@@ -314,6 +314,112 @@ pub fn kind_of(path: &Path) -> Kind {
         Kind::Video
     }
 }
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "avi", "webm", "mts", "m2ts"];
+/// Whether a file's extension is one MiniCut imports.
+pub fn is_media_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    [VIDEO_EXTENSIONS, IMAGE_EXTENSIONS, AUDIO_EXTENSIONS]
+        .iter()
+        .any(|list| list.contains(&ext.as_str()))
+}
+/// Folders macOS shows as single files; their insides belong to other apps.
+const PACKAGES: &[&str] = &[
+    "app",
+    "bundle",
+    "framework",
+    "plugin",
+    "photoslibrary",
+    "photolibrary",
+    "imovielibrary",
+    "fcpbundle",
+    "tvlibrary",
+    "musiclibrary",
+    "lrdata",
+    "minicut",
+];
+/// Replaces each folder among `paths` with the video, images and audio inside it and its
+/// subfolders, in name order (so "clip 2" comes before "clip 10"). Hidden files, hidden
+/// folders, packages such as `.app` or `.photoslibrary`, and links to folders are skipped.
+/// Files given directly are kept as they are. Also returns the folders that held no media.
+pub fn expand_folders(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    fn walk(folder: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .collect();
+        entries.sort_by(|a, b| {
+            natural_order(
+                &a.file_name().to_string_lossy(),
+                &b.file_name().to_string_lossy(),
+            )
+        });
+        for entry in entries {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let package = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .is_some_and(|e| PACKAGES.contains(&e.as_str()));
+                if !package {
+                    walk(&path, out);
+                }
+            } else if is_media_file(&path) && fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let mut empty = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let before = files.len();
+            walk(&path, &mut files);
+            if files.len() == before {
+                empty.push(path);
+            }
+        } else {
+            files.push(path);
+        }
+    }
+    (files, empty)
+}
+/// Compares names the way Finder lists them: case aside, and runs of digits by their value.
+fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    fn runs(s: &str) -> Vec<(bool, String)> {
+        let mut out: Vec<(bool, String)> = Vec::new();
+        for c in s.to_lowercase().chars() {
+            let digit = c.is_ascii_digit();
+            match out.last_mut() {
+                Some((d, run)) if *d == digit => run.push(c),
+                _ => out.push((digit, c.to_string())),
+            }
+        }
+        out
+    }
+    let (x, y) = (runs(a), runs(b));
+    for (p, q) in x.iter().zip(&y) {
+        let order = match (p, q) {
+            ((true, m), (true, n)) => {
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                m.len().cmp(&n.len()).then_with(|| m.cmp(n))
+            }
+            _ => p.1.cmp(&q.1),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
+}
 /// Width and height of a still image.
 pub fn image_size(path: &Path) -> Result<(u32, u32), String> {
     let out = Command::new(tool("ffprobe"))
@@ -708,6 +814,73 @@ pub fn prune_cache(project: &Project) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folders_expand_to_their_media_in_name_order() {
+        let root = std::env::temp_dir().join(format!("minicut-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [
+            "Trip 2024.05/Day 2",
+            ".hidden",
+            "Old.photoslibrary",
+            "Empty/Nothing",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [
+            "Trip 2024.05/clip 10.MOV",
+            "Trip 2024.05/clip 2.mov",
+            "Trip 2024.05/notes.txt",
+            "Trip 2024.05/.DS_Store",
+            "Trip 2024.05/Day 2/song.m4a",
+            "Trip 2024.05/Day 2/Photo.HEIC",
+            ".hidden/a.mp4",
+            "Old.photoslibrary/b.jpg",
+            "Empty/Nothing/readme.md",
+        ] {
+            fs::write(root.join(file), b"").unwrap();
+        }
+        let loose = root.join("loose.xyz");
+        let (files, empty) = expand_folders(vec![
+            root.join("Trip 2024.05"),
+            loose.clone(),
+            root.join("Empty"),
+        ]);
+        let names: Vec<_> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Trip 2024.05/clip 2.mov",
+                "Trip 2024.05/clip 10.MOV",
+                "Trip 2024.05/Day 2/Photo.HEIC",
+                "Trip 2024.05/Day 2/song.m4a",
+                "loose.xyz",
+            ]
+        );
+        assert_eq!(empty, [root.join("Empty")]);
+        let (all, _) = expand_folders(vec![root.clone()]);
+        assert!(all.iter().all(|p| !p.starts_with(root.join(".hidden"))));
+        assert!(all
+            .iter()
+            .all(|p| !p.starts_with(root.join("Old.photoslibrary"))));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn names_sort_like_finder() {
+        let mut names = ["IMG_10.jpg", "img_9.jpg", "IMG_0011.jpg", "b", "A", "a 1"];
+        names.sort_by(|a, b| natural_order(a, b));
+        assert_eq!(
+            names,
+            ["A", "a 1", "b", "img_9.jpg", "IMG_10.jpg", "IMG_0011.jpg"]
+        );
+    }
     #[test]
     fn proxy_eta_uses_conversion_speed_and_handles_unknown_values() {
         assert_eq!(

@@ -809,6 +809,12 @@ impl MiniCut {
         }
         self.open_dialog(crate::dialogs::Purpose::Import);
     }
+    fn pick_import_folder(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        self.open_dialog(crate::dialogs::Purpose::ImportFolders);
+    }
     fn open_dialog(&mut self, purpose: crate::dialogs::Purpose) {
         if self.dialog.is_none() {
             self.dialog = Some(crate::dialogs::Pending::open(purpose));
@@ -830,7 +836,7 @@ impl MiniCut {
             return;
         };
         match purpose {
-            Purpose::Import => self.import_paths(paths, None),
+            Purpose::Import | Purpose::ImportFolders => self.import_paths(paths, None),
             Purpose::Layer(audio) => self.import_layer(paths.swap_remove(0), audio),
             Purpose::Relink(id) => {
                 paths.truncate(1);
@@ -846,6 +852,7 @@ impl MiniCut {
             }
         }
     }
+    /// Imports files, and the media inside any folders among them, in the background.
     fn import_paths(&mut self, paths: Vec<PathBuf>, replacement: Option<u64>) {
         if self.job.is_some() {
             self.message = Some("Wait for the current import, or cancel it first.".into());
@@ -863,7 +870,27 @@ impl MiniCut {
         let worker = control.clone();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            for path in paths.into_iter().take(256) {
+            // Folders become the media inside them; a relink keeps the one file it was given.
+            let paths = if replacement.is_some() {
+                paths
+            } else {
+                let (files, empty) = media::expand_folders(paths);
+                for folder in empty {
+                    let name = folder.file_name().unwrap_or(folder.as_os_str());
+                    let _ = tx.send(Event::Error(format!(
+                        "No video, images or audio in “{}”.",
+                        name.to_string_lossy()
+                    )));
+                }
+                if files.len() > IMPORT_LIMIT {
+                    let _ = tx.send(Event::Error(format!(
+                        "Importing the first {IMPORT_LIMIT} of {} files; add the rest in another import.",
+                        files.len()
+                    )));
+                }
+                files
+            };
+            for path in paths.into_iter().take(IMPORT_LIMIT) {
                 if worker.is_cancelled() {
                     break;
                 }
@@ -1585,6 +1612,7 @@ impl MiniCut {
                 continue;
             }
             match key {
+                Key::I if mods.command && mods.shift => self.pick_import_folder(),
                 Key::I if mods.command => self.pick_import(),
                 Key::Comma if mods.command => self.settings_open = !self.settings_open,
                 Key::E if mods.command => self.open_export(),
@@ -1640,6 +1668,8 @@ impl MiniCut {
     }
 }
 
+/// The most files one import takes, so a huge folder cannot queue hours of proxies.
+const IMPORT_LIMIT: usize = 256;
 fn icon(ui: &mut egui::Ui, text: &str, tooltip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
     response.widget_info(|| {
@@ -1809,6 +1839,20 @@ fn draw_icon(painter: &egui::Painter, center: Pos2, scale: f32, text: &str, colo
                 let (x, y) = (a.cos(), a.sin());
                 line((x * 5.6, y * 5.6), (x * 8.0, y * 8.0));
             }
+        }
+        "folder" => {
+            // A folder: a tab on the back edge, then the body.
+            let outline = [
+                (-7.0, 5.5),
+                (-7.0, -5.0),
+                (-2.5, -5.0),
+                (-1.0, -3.0),
+                (7.0, -3.0),
+                (7.0, 5.5),
+            ];
+            let points: Vec<Pos2> = outline.iter().map(|&(x, y)| point(x, y)).collect();
+            painter.add(egui::Shape::closed_line(points, stroke));
+            line((-7.0, -0.5), (7.0, -0.5));
         }
         "+" => {
             line((-6.0, 0.0), (6.0, 0.0));
@@ -2849,7 +2893,10 @@ impl MiniCut {
             .frame(egui::Frame::NONE).show(ctx, |ui| theme::workspace(ui, 10, |ui| {
             ui.horizontal(|ui| {
                 theme::panel_title(ui, "Media");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { if icon(ui, "+", "Import video, images or audio · ⌘I").clicked() { self.pick_import(); } });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon(ui, "+", "Import video, images or audio · ⌘I").clicked() { self.pick_import(); }
+                    if icon(ui, "folder", "Import a whole folder · ⇧⌘I").clicked() { self.pick_import_folder(); }
+                });
             });
             // Filter by kind.
             ui.horizontal(|ui| {

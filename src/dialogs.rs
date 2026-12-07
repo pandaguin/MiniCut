@@ -13,11 +13,13 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-const VIDEO: &[&str] = &["mp4", "mov", "m4v", "mkv", "avi", "webm", "mts", "m2ts"];
+use minicut::media::VIDEO_EXTENSIONS as VIDEO;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     Import,
+    /// Folders whose video, images and audio are all imported.
+    ImportFolders,
     Layer(bool),
     Relink(u64),
     Looks,
@@ -68,6 +70,12 @@ impl Pending {
                     .add_filter("Images", minicut::media::IMAGE_EXTENSIONS)
                     .add_filter("Audio", minicut::media::AUDIO_EXTENSIONS)
                     .pick_files();
+                Box::pin(async move { paths(f.await) })
+            }
+            Purpose::ImportFolders => {
+                let f = dialog
+                    .set_title("Import every video, image and sound file in a folder")
+                    .pick_folders();
                 Box::pin(async move { paths(f.await) })
             }
             Purpose::Layer(audio) => {

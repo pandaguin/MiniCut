@@ -74,6 +74,8 @@ The first build also downloads DeepFilterNet’s `deep-filter` 0.5.6 tool for Ap
 
 Import with **+ beside Media**, **⌘I**, or by dropping files into the window: video, images (JPEG, PNG, HEIC, WebP, TIFF, BMP, GIF) and audio (WAV, MP3, M4A, AAC, FLAC, AIFF, OGG, Opus, CAF). Videos are also added to the end of the timeline, as before; images and sound files wait in the library.
 
+Folders import too: drop one on the window, or use the folder button beside **+** (**⇧⌘I**), which allows several folders at once. MiniCut walks each folder and its subfolders and imports the files with a known video, image or audio extension in Finder-like name order (clip 2 before clip 10). Hidden files and folders, links to folders, and packages such as `.app`, `.photoslibrary` or `.fcpbundle` are skipped. A folder with no media says so. One import takes at most 256 files; past that MiniCut says how many it left for another import.
+
 **The media library** lists items one under another. The **All · Video · Image · Audio** chips filter it. Click an item to select it (outlined in light green). Then:
 
 - **Drag it onto the timeline.** The lane it would land on lights up. On the main track it goes in at the nearest cut, shown by a green line, so clips are never split. On the top (B-roll) track or the music track it starts where you drop it.
