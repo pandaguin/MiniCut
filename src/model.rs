@@ -209,9 +209,19 @@ pub struct Media {
     /// The original is HDR: its proxy is already tone-mapped, and export tone-maps it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<crate::hdr::Transfer>,
+    /// The original's sound track, by stream index, when its first track cannot be decoded
+    /// (an iPhone's spatial audio track, for one). The proxy keeps only the track used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_track: Option<u32>,
 }
 
 impl Media {
+    /// The original's sound track as a stream specifier after `input:`: `a` for the first
+    /// audio track, or the index of the track MiniCut chose.
+    pub fn audio_spec(&self) -> String {
+        self.audio_track
+            .map_or_else(|| "a:0".to_string(), |i| i.to_string())
+    }
     pub fn audio_only(&self) -> bool {
         self.proxy
             .file_name()
@@ -844,6 +854,7 @@ mod tests {
             proxy: "proxy.mp4".into(),
             thumbnail: PathBuf::new(),
             hdr: None,
+            audio_track: None,
             name: "Test".into(),
             duration: 300,
             width: 1280,

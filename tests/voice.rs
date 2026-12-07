@@ -116,6 +116,7 @@ fn cleaned_copy_is_aligned_cached_and_blended_by_amount() {
         source_rate: None,
         thumbnail: Default::default(),
         hdr: None,
+        audio_track: None,
     };
     project.media.push(media.clone());
     project.append(id);

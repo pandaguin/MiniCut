@@ -5816,6 +5816,7 @@ mod timeline_tests {
             source_rate: None,
             thumbnail: PathBuf::new(),
             hdr: None,
+            audio_track: None,
         });
         project.next_id = 2;
         for (source_in, duration) in [(0, 60), (30, 30), (0, 60)] {

@@ -179,6 +179,7 @@ mod tests {
             source_rate: None,
             thumbnail: PathBuf::new(),
             hdr: None,
+            audio_track: None,
         });
         p.next_id = 2;
         for _ in 0..3 {

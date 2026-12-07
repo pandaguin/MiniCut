@@ -249,6 +249,7 @@ fn first_source_size(project: &Project) -> Option<(u32, u32)> {
             height,
             audio: false,
             hdr: None,
+            audio_track: None,
             rate: None,
         })
     } else {

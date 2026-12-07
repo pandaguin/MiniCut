@@ -116,6 +116,7 @@ fn source_audio_survives_export_and_cleanup_jobs_share_the_same_cache() {
         source_rate: Some(FrameRate { num: 60, den: 1 }),
         thumbnail: Default::default(),
         hdr: None,
+        audio_track: None,
     };
     p.media.push(m.clone());
     p.append(id);

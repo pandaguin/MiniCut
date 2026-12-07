@@ -106,6 +106,7 @@ fn transforms_render_the_same_in_preview_and_export() {
         has_audio: false,
         thumbnail: Default::default(),
         hdr: None,
+        audio_track: None,
         source_rate: None,
     });
     project.append(id);

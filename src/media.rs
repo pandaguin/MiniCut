@@ -123,8 +123,14 @@ impl ProxyMode {
     }
 }
 
-/// `tone_map` is the [`crate::hdr::filter`] for HDR originals.
-fn proxy_command(original: &Path, mode: ProxyMode, tone_map: Option<&str>) -> Command {
+/// `tone_map` is the [`crate::hdr::filter`] for HDR originals; `audio` the stream specifier
+/// of the sound track to keep, or `None` when there is none FFmpeg can decode.
+fn proxy_command(
+    original: &Path,
+    mode: ProxyMode,
+    tone_map: Option<&str>,
+    audio: Option<&str>,
+) -> Command {
     let mut command = Command::new(tool("ffmpeg"));
     command.args([
         "-hide_banner",
@@ -148,20 +154,12 @@ fn proxy_command(original: &Path, mode: ProxyMode, tone_map: Option<&str>) -> Co
         ),
         None => format!("{size},setsar=1,format=yuv420p"),
     };
+    command.arg("-i").arg(original).args(["-map", "0:v:0"]);
+    if let Some(audio) = audio {
+        command.args(["-map", &format!("0:{audio}")]);
+    }
     command
-        .arg("-i")
-        .arg(original)
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-sn",
-            "-dn",
-            "-filter_threads",
-            "2",
-            "-vf",
-        ])
+        .args(["-sn", "-dn", "-filter_threads", "2", "-vf"])
         .arg(filter);
     if tone_map.is_some() {
         command.args([
@@ -230,7 +228,53 @@ pub struct Probe {
     pub height: u32,
     pub audio: bool,
     pub hdr: Option<crate::hdr::Transfer>,
+    /// The sound track to use, by stream index, when the first audio track cannot be decoded.
+    pub audio_track: Option<u32>,
     pub rate: Option<crate::rate::FrameRate>,
+}
+/// The first audio track's stream index, and the first one `decodable` accepts: an iPhone's
+/// spatial audio (APAC) track may come before its stereo AAC one, and FFmpeg has no APAC
+/// decoder.
+pub fn sound_track(
+    streams: &[Value],
+    decodable: impl Fn(&str) -> bool,
+) -> (Option<u32>, Option<u32>) {
+    let audio: Vec<&Value> = streams
+        .iter()
+        .filter(|s| s["codec_type"] == "audio")
+        .collect();
+    let index = |s: &&Value| s["index"].as_u64().map(|i| i as u32);
+    let first = audio.first().and_then(index);
+    let usable = audio
+        .iter()
+        .find(|s| decodable(s["codec_name"].as_str().unwrap_or("")))
+        .and_then(index);
+    (first, usable)
+}
+/// Whether this FFmpeg can decode `codec`, by `ffmpeg -codecs` (read once).
+pub fn can_decode(codec: &str) -> bool {
+    static DECODABLE: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    let list = DECODABLE.get_or_init(|| {
+        let out = Command::new(tool("ffmpeg"))
+            .args(["-hide_banner", "-codecs"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // Rows look like " DEA.L. aac  AAC (Advanced Audio Coding)" after a "-------" line.
+        let rows = text.split_once("-------")?.1;
+        Some(
+            rows.lines()
+                .filter_map(|l| {
+                    let mut parts = l.split_whitespace();
+                    let flags = parts.next()?;
+                    let name = parts.next()?;
+                    flags.starts_with('D').then(|| name.to_string())
+                })
+                .collect(),
+        )
+    });
+    // Without the list, assume it can: FFmpeg's own error is the fallback.
+    list.as_ref().is_none_or(|l| l.iter().any(|c| c == codec))
 }
 pub fn probe(path: &Path) -> Result<Probe, String> {
     let out = Command::new(tool("ffprobe"))
@@ -273,11 +317,13 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
     if width == 0 || height == 0 {
         return Err("Could not read the video dimensions.".into());
     }
+    let (first_sound, sound) = sound_track(streams, can_decode);
     Ok(Probe {
         seconds,
         width,
         height,
-        audio: streams.iter().any(|s| s["codec_type"] == "audio"),
+        audio: sound.is_some(),
+        audio_track: sound.filter(|&i| Some(i) != first_sound),
         rate: video["avg_frame_rate"]
             .as_str()
             .and_then(crate::rate::FrameRate::parse)
@@ -551,6 +597,7 @@ pub fn import_image(path: &Path, control: &JobControl) -> Result<Media, String> 
         proxy,
         thumbnail,
         hdr: None,
+        audio_track: None,
         width: pw,
         height: ph,
         duration: crate::model::MAX_STILL,
@@ -606,6 +653,7 @@ pub fn import_audio(path: &Path, control: &JobControl) -> Result<Media, String> 
         proxy: folder.join("audio-only.wv"),
         thumbnail: folder.join("audio-only.rgb"),
         hdr: None,
+        audio_track: None,
         width: 1,
         height: 1,
         duration: ticks(seconds).max(1),
@@ -656,7 +704,12 @@ pub fn import(path: &Path, control: &JobControl) -> Result<Media, String> {
                 control.progress.lock().unwrap().1 = 0.0;
                 last_error_path = folder.join(mode.log_name());
                 let log = File::create(&last_error_path).map_err(|e| e.to_string())?;
-                let mut cmd = proxy_command(&original, mode, tone_map.as_deref());
+                let audio = input.audio.then(|| {
+                    input
+                        .audio_track
+                        .map_or_else(|| "a:0".to_string(), |i| i.to_string())
+                });
+                let mut cmd = proxy_command(&original, mode, tone_map.as_deref(), audio.as_deref());
                 cmd.args([
                     "-g",
                     "15",
@@ -761,6 +814,7 @@ pub fn import(path: &Path, control: &JobControl) -> Result<Media, String> {
         proxy,
         thumbnail,
         hdr: input.hdr,
+        audio_track: input.audio_track,
         name,
         duration: ticks(info.seconds).max(1),
         width: info.width,
@@ -899,6 +953,28 @@ mod tests {
             .iter()
             .all(|p| !p.starts_with(root.join("Old.photoslibrary"))));
         fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn an_undecodable_first_sound_track_is_passed_over() {
+        // As ffprobe lists an iPhone 16 clip with spatial audio.
+        let streams: Vec<Value> = serde_json::from_str(
+            r#"[{"index":0,"codec_type":"video","codec_name":"hevc"},
+                {"index":1,"codec_type":"audio","codec_name":"apple_apac"},
+                {"index":2,"codec_type":"audio","codec_name":"aac"},
+                {"index":3,"codec_type":"data","codec_name":"none"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            sound_track(&streams, |c| c != "apple_apac"),
+            (Some(1), Some(2))
+        );
+        assert_eq!(sound_track(&streams, |_| true), (Some(1), Some(1)));
+        assert_eq!(sound_track(&streams, |_| false), (Some(1), None));
+        assert_eq!(sound_track(&streams[..1], |_| true), (None, None));
+        if check_tools().is_ok() {
+            assert!(can_decode("aac"));
+            assert!(!can_decode("apple_apac"));
+        }
     }
     #[test]
     fn names_sort_like_finder() {

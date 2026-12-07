@@ -203,6 +203,7 @@ mod tests {
             proxy: path,
             thumbnail: Default::default(),
             hdr: None,
+            audio_track: None,
             name: "Test".into(),
             duration: 30,
             width: 160,

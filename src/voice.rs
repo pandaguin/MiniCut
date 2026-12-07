@@ -116,7 +116,7 @@ pub fn prepare_source(media: &Media, control: &JobControl) -> Result<PathBuf, St
                 .arg(&media.original)
                 .args([
                     "-map",
-                    "0:a:0",
+                    &format!("0:{}", media.audio_spec()),
                     "-vn",
                     "-sn",
                     "-dn",
@@ -162,21 +162,22 @@ pub fn add_source(
         *next - 1
     };
     let lossless = source_path(media);
-    let source = if lossless.is_file() {
-        &lossless
+    // The lossless copy and the proxy hold one sound track; the original may hold several.
+    let (source, track) = if lossless.is_file() {
+        (&lossless, "a:0".to_string())
     } else if original {
-        &media.original
+        (&media.original, media.audio_spec())
     } else {
-        &media.proxy
+        (&media.proxy, "a:0".to_string())
     };
     let original = input(command, source);
     if !(wanted(effects) && ready(media)) {
-        return format!("[{original}:a]{format}");
+        return format!("[{original}:{track}]{format}");
     }
     let cleaned = input(command, &path(media));
     let w = original_weight(effects.noise_reduction);
     format!(
-        "[{original}:a]{format}[src{original}];[{cleaned}:a]{format}[cln{original}];\
+        "[{original}:{track}]{format}[src{original}];[{cleaned}:a]{format}[cln{original}];\
          [src{original}][cln{original}]amix=inputs=2:weights='{w:.6} {:.6}':normalize=0:duration=first",
         1.0 - w
     )
