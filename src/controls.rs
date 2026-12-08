@@ -843,22 +843,23 @@ pub fn icon_button(
     );
     let color = if selected { accent() } else { muted() };
     let text = p.layout_no_wrap(name.to_string(), FontId::proportional(12.0), color);
-    // Narrow buttons draw the icon and label closer together.
-    let (slot, gap) = if 18.0 + 6.0 + text.size().x > width - 12.0 {
-        (14.0, 3.0)
+    // The text layout icons take only their own width and the button's colour; narrow
+    // buttons draw the icon and label closer together.
+    let drawn = text_icon_width(icon);
+    let slot = drawn.unwrap_or(18.0);
+    let gap = if slot + 7.0 + text.size().x > width - 12.0 {
+        5.0
     } else {
-        (18.0, 6.0)
+        7.0
     };
     let total = slot + gap + text.size().x;
     let left = rect.center().x - total / 2.0;
-    paint_icon(
-        p,
-        Rect::from_center_size(
-            Pos2::new(left + slot / 2.0, rect.center().y),
-            Vec2::splat(18.0),
-        ),
-        icon,
-    );
+    let middle = Pos2::new(left + slot / 2.0, rect.center().y);
+    if drawn.is_some() {
+        text_icon(p, middle, icon, color);
+    } else {
+        paint_icon(p, Rect::from_center_size(middle, Vec2::splat(18.0)), icon);
+    }
     p.galley(
         Pos2::new(left + slot + gap, rect.center().y - text.size().y / 2.0),
         text,
@@ -1125,44 +1126,55 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, kind: &str) {
                 p.line_segment([at(x * 3.5, y * 2.6), at(x * 6.0, y * 4.2)], thin);
             }
         }
-        "AlignLeft" | "AlignCenter" | "AlignRight" => {
-            // Lines of text of different lengths, lined up on one side or centred.
-            let side = match kind {
-                "AlignLeft" => 0.0,
-                "AlignCenter" => 0.5,
-                _ => 1.0,
-            };
-            let stroke = Stroke::new(1.6_f32, ink);
-            for (k, length) in [15.0, 9.0, 13.0, 7.0].into_iter().enumerate() {
-                let y = -6.0 + k as f32 * 4.0;
-                let left = -7.5 + (15.0 - length) * side;
-                p.line_segment([at(left, y), at(left + length, y)], stroke);
-            }
-        }
-        "PlaceTop" | "PlaceMiddle" | "PlaceBottom" => {
-            // Two short lines of text against a faint edge: under the top edge, between two
-            // marks at the middle, or on the bottom edge. Narrow, to leave room for the label.
-            let edge = Stroke::new(1.0_f32, dim);
-            let text = Stroke::new(1.6_f32, ink);
-            let y = match kind {
-                "PlaceTop" => {
-                    p.line_segment([at(-6.0, -6.0), at(6.0, -6.0)], edge);
-                    -2.5
-                }
-                "PlaceMiddle" => {
-                    p.line_segment([at(-6.0, 0.0), at(-4.5, 0.0)], edge);
-                    p.line_segment([at(4.5, 0.0), at(6.0, 0.0)], edge);
-                    -1.5
-                }
-                _ => {
-                    p.line_segment([at(-6.0, 6.0), at(6.0, 6.0)], edge);
-                    -0.5
-                }
-            };
-            p.line_segment([at(-3.5, y), at(3.5, y)], text);
-            p.line_segment([at(-2.5, y + 3.0), at(2.5, y + 3.0)], text);
+        "AlignLeft" | "AlignCenter" | "AlignRight" | "PlaceTop" | "PlaceMiddle" | "PlaceBottom" => {
+            text_icon(p, c, kind, ink);
         }
         _ => ring(dim),
+    }
+}
+
+/// The width of a text layout icon (alignment or position), or `None` for other icons.
+fn text_icon_width(kind: &str) -> Option<f32> {
+    match kind {
+        "AlignLeft" | "AlignCenter" | "AlignRight" => Some(15.0),
+        "PlaceTop" | "PlaceMiddle" | "PlaceBottom" => Some(9.0),
+        _ => None,
+    }
+}
+
+/// Text layout icons, centred on `c` in `color`. Alignment: lines of text of different
+/// lengths, lined up on one side or centred. Position: three short lines with the one in the
+/// chosen place drawn in `color` and the other two faint.
+fn text_icon(p: &egui::Painter, c: Pos2, kind: &str, color: Color32) {
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let side = match kind {
+        "AlignLeft" => Some(0.0),
+        "AlignCenter" => Some(0.5),
+        "AlignRight" => Some(1.0),
+        _ => None,
+    };
+    if let Some(side) = side {
+        let stroke = Stroke::new(1.6_f32, color);
+        for (k, length) in [15.0, 9.0, 13.0, 7.0].into_iter().enumerate() {
+            let y = -6.0 + k as f32 * 4.0;
+            let left = -7.5 + (15.0 - length) * side;
+            p.line_segment([at(left, y), at(left + length, y)], stroke);
+        }
+        return;
+    }
+    let lit = match kind {
+        "PlaceTop" => 0,
+        "PlaceMiddle" => 1,
+        _ => 2,
+    };
+    for k in 0..3 {
+        let y = -4.5 + k as f32 * 4.5;
+        let (shade, half) = if k == lit {
+            (color, 4.5)
+        } else {
+            (color.gamma_multiply(0.3), 3.5)
+        };
+        p.line_segment([at(-half, y), at(half, y)], Stroke::new(1.8_f32, shade));
     }
 }
 

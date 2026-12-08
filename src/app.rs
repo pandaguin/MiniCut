@@ -4878,7 +4878,7 @@ impl MiniCut {
             .show(ctx, |ui| {
                 let (whole, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                 let rect = Rect::from_min_max(whole.min + Vec2::new(104., 0.), whole.max);
-                let response = ui.interact(
+                let _canvas = ui.interact(
                     rect,
                     ui.id().with("timeline canvas"),
                     Sense::click_and_drag(),
@@ -5432,7 +5432,16 @@ impl MiniCut {
                         }
                     }
                 }
-                if response.hovered() && self.gesture.is_none() {
+                // Anywhere over the timeline scrolls and zooms it: the main track, the text, top
+                // and music lanes, and the space between, unless something there is being dragged.
+                let over = ctx
+                    .pointer_hover_pos()
+                    .is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id()));
+                if over
+                    && self.gesture.is_none()
+                    && self.layers.item_drag.is_none()
+                    && self.layers.drag.is_none()
+                {
                     let (scroll, zoom_delta) =
                         ctx.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
                     if (zoom_delta - 1.0).abs() > 0.001 {
@@ -6483,6 +6492,27 @@ mod timeline_tests {
         app.playing = false;
         scroll(&mut app);
         assert!(app.scrub_resume.is_none());
+        // The other tracks scroll the timeline as well.
+        let (rows, ..) = ctx.data(|d| {
+            d.get_temp::<([Rect; 3], f32, f64)>(egui::Id::new("test-rows"))
+                .unwrap()
+        });
+        for row in rows {
+            let at = app.playhead;
+            frame(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(row.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(-40.0, 0.0),
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            assert!(app.playhead > at, "{row:?}");
+        }
     }
     #[test]
     fn dragging_a_selected_clip_rearranges_the_timeline() {

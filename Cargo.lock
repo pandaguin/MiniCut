@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "minicut"
-version = "0.24.15"
+version = "0.24.16"
 dependencies = [
  "ab_glyph",
  "eframe",

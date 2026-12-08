@@ -46,7 +46,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("⌘↑ / ⌘↓", "Start / end of the timeline"),
             ("Home / End", "Start / end of the timeline"),
             ("Click the timeline", "Seek there"),
-            ("Scroll the timeline", "Move it beneath the playhead; playing pauses while you scroll and carries on when you stop"),
+            ("Scroll the timeline", "Move it beneath the playhead, from the main track or any lane above or below it; playing pauses while you scroll and carries on when you stop"),
             ("Escape", "Stop playback"),
         ],
         tips: &[
