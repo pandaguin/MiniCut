@@ -77,7 +77,13 @@ pub struct Typography {
     /// from 0 (invisible) to 1.
     pub opacity: f32,
     pub background_opacity: f32,
+    /// Distance from one line to the next within the title or subtitle, as a multiple of
+    /// the type size.
+    pub line_height: f32,
 }
+/// Line heights the panel offers; 1.2 is the default.
+pub const LINE_HEIGHT: std::ops::RangeInclusive<f32> = 0.7..=2.5;
+pub const DEFAULT_LINE_HEIGHT: f32 = 1.2;
 impl Default for Typography {
     fn default() -> Self {
         Self {
@@ -96,6 +102,7 @@ impl Default for Typography {
             fade_out: 0,
             opacity: 1.0,
             background_opacity: 1.0,
+            line_height: DEFAULT_LINE_HEIGHT,
         }
     }
 }
@@ -233,7 +240,10 @@ fn title_layout<'a>(text: &'a str, style: &'a Typography, w: f32, h: f32) -> Tit
         }
         let size = (h * size).max(3.);
         let scaled = font.as_scaled(size);
-        for text in value.lines() {
+        for (i, text) in value.lines().enumerate() {
+            if i > 0 {
+                top += size * style.line_height;
+            }
             let line_width = text
                 .chars()
                 .map(|ch| scaled.h_advance(font.glyph_id(ch)))
@@ -245,8 +255,9 @@ fn title_layout<'a>(text: &'a str, style: &'a Typography, w: f32, h: f32) -> Tit
                 width: line_width,
                 top,
             });
-            top += size * 1.2;
         }
+        // Room for the last line itself, as before line height was adjustable.
+        top += size * DEFAULT_LINE_HEIGHT;
     }
     let padding = if style.background == Backdrop::None {
         0.
@@ -464,6 +475,7 @@ impl Tracks {
                     .iter()
                     .any(|x| !x.is_finite() || !(0.0..=1.0).contains(x))
                 || item.typography.font >= FONTS.len()
+                || !LINE_HEIGHT.contains(&item.typography.line_height)
                 || !(0.0..=1.0).contains(&item.typography.opacity)
                 || !(0.0..=1.0).contains(&item.typography.background_opacity)
                 || item.typography.fade_in < 0
@@ -780,6 +792,27 @@ mod text_tests {
             };
             assert!(difference <= 2.0, "{alignment:?}: {difference}");
         }
+    }
+    #[test]
+    fn line_height_spreads_lines_and_old_titles_keep_theirs() {
+        let mut style = Typography::default();
+        let lines = |style: &Typography| {
+            let l = title_layout("One\nTwo\nThree", style, 1920., 1080.);
+            (l.lines[1].top - l.lines[0].top, l.height)
+        };
+        let (gap, height) = lines(&style);
+        assert!((gap - 1080. * style.size * 1.2).abs() < 0.5);
+        style.line_height = 2.0;
+        let (wide, taller) = lines(&style);
+        assert!((wide / gap - 2.0 / 1.2).abs() < 0.01);
+        // Two gaps grew; the room for the last line stays.
+        assert!((taller - height - 2.0 * (wide - gap)).abs() < 0.5);
+        // A single line is the same height whatever the spacing.
+        let one = |s: &Typography| title_layout("One", s, 1920., 1080.).height;
+        assert_eq!(one(&style), one(&Typography::default()));
+        // Titles saved before line height existed get the old spacing.
+        let old: Typography = serde_json::from_str(r#"{"size":0.08}"#).unwrap();
+        assert_eq!(old.line_height, DEFAULT_LINE_HEIGHT);
     }
     #[test]
     fn aligned_titles_keep_their_side_as_the_words_change() {

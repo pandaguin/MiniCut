@@ -98,6 +98,7 @@ pub(super) const SECTIONS: &[Section] = &[
         keys: &[
             ("+ beside Media", "Import (or drop files onto the window)"),
             ("Folder beside Media · ⇧⌘I", "Import everything in a folder and its subfolders"),
+            ("Search field", "Show only items whose names contain every word typed (Escape or × clears it)"),
             ("Click", "Select an item"),
             ("⌘-click · ⇧-click", "Add an item, or a run of items, to the selection"),
             ("Drag across empty space", "Select every item the box touches"),
@@ -135,7 +136,7 @@ pub(super) const SECTIONS: &[Section] = &[
             "Lengthening never overlaps: later items on the track move right to make room.",
             "Top-track footage covers the picture while the main sound keeps playing.",
             "With a top-track or music item selected, the Video and Audio panels edit that item.",
-            "The Text panel has four tabs: Text for the words and ready-made styles, Style for the look and its transparency, Layout for placement, and Timing for when it shows and how it fades.",
+            "The Text panel has four tabs: Text for the words and ready-made styles, Style for the look and its transparency, Layout for placement and line height, and Timing for when it shows and how it fades.",
         ],
     },
     Section {

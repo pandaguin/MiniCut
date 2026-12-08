@@ -51,13 +51,13 @@ Requires a Mac with Apple silicon and macOS 12 or newer.
 
 ### Media library
 
-Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. To bring in a whole card or shoot folder, use the folder button beside **+** (⇧⌘I) or drop the folder itself: MiniCut imports every video, photo and sound file inside it and its subfolders, in name order, and skips everything else. Everything waits in the library until you drag it where you want it. Works directly from external drives: originals stay where they are.
+Import videos, photos and sound files with **+**, ⌘I or by dropping them on the window. To bring in a whole card or shoot folder, use the folder button beside **+** (⇧⌘I) or drop the folder itself: MiniCut imports every video, photo and sound file inside it and its subfolders, in name order, and skips everything else. Everything waits in the library until you drag it where you want it; type in its search field to find an item by name. Works directly from external drives: originals stay where they are.
 
 ### Titles, B-roll and music
 
 Three extra tracks open from the icons beside the timeline:
 
-- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Drag a title on the preview to place it.
+- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, line height, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Drag a title on the preview to place it.
 - **Top track (B-roll):** cut-aways that cover the picture while the main sound keeps playing.
 - **Music:** a soundtrack under your clips, with **volume points** to duck it under speech.
 
@@ -229,6 +229,7 @@ The library lists everything you import. Nothing goes onto the timeline until yo
 | Double-click a name · Return | Rename the item |
 | Delete · right-click | Delete the selected items, and the clips made from them (⌘Z brings them back) |
 | Button at the bottom right | Widen or narrow the library |
+| Search field | Show only items whose names contain every word typed (Escape or × clears it) |
 | All · Video · Image · Audio | Filter the list |
 
 **Tips**

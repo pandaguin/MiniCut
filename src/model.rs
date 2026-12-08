@@ -835,7 +835,7 @@ impl Project {
         None
     }
     pub fn validate(&mut self) -> Result<(), String> {
-        if !(1..=16).contains(&self.version) {
+        if !(1..=17).contains(&self.version) {
             return Err("This project uses a different MiniCut version.".into());
         }
         if self.media.len() > 10_000 || self.clips.len() > 100_000 {

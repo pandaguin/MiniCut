@@ -315,6 +315,24 @@ impl MiniCut {
                                 .size(11.0).color(muted()),
                         );
                         });
+                        crate::controls::card(ui, |ui| {
+                        text_section(ui, "Spacing");
+                        let mut line_height = d.typography.line_height;
+                        if control(
+                            ui,
+                            "Line height",
+                            &mut line_height,
+                            minicut::tracks::LINE_HEIGHT,
+                            minicut::tracks::DEFAULT_LINE_HEIGHT,
+                            false,
+                        ) {
+                            d.typography.line_height = (line_height * 100.0).round() / 100.0;
+                        }
+                        ui.label(
+                            egui::RichText::new("Space between lines of the title, and of the subtitle, as a multiple of the type size.")
+                                .size(11.0).color(muted()),
+                        );
+                        });
                         }
                         if tab == TextTab::Timing {
                         crate::controls::card(ui, |ui| {
@@ -399,15 +417,22 @@ impl MiniCut {
                 if self.layers.text_before.is_none() {
                     self.layers.text_before = Some(self.project.clone());
                 }
-                // Fades and transparency are format 16: older versions would show the title
-                // without them.
+                // Fades and transparency are format 16, line height 17: older versions would
+                // show the title without them.
                 let t = &item.typography;
                 let fades = t.fade_in > 0
                     || t.fade_out > 0
                     || t.opacity < 1.0
                     || t.background_opacity < 1.0;
+                let spaced = t.line_height != minicut::tracks::DEFAULT_LINE_HEIGHT;
                 self.project.tracks.items[index] = item;
-                self.project.version = self.project.version.max(if fades { 16 } else { 14 });
+                self.project.version = self.project.version.max(if spaced {
+                    17
+                } else if fades {
+                    16
+                } else {
+                    14
+                });
                 self.dirty_at = Some(Instant::now());
                 self.request_preview(Duration::from_millis(35));
             }

@@ -197,6 +197,8 @@ pub struct MiniCut {
     /// The library is widened into a grid.
     media_expanded: bool,
     library_filter: usize,
+    /// Words typed in the media panel's search field.
+    library_search: String,
     media_drag: Option<u64>,
     add_top: bool,
     drop_zone: Option<DropZone>,
@@ -348,6 +350,7 @@ impl MiniCut {
             media_rename: None,
             media_expanded: false,
             library_filter: 0,
+            library_search: String::new(),
             media_drag: None,
             add_top: false,
             drop_zone: None,
@@ -3053,6 +3056,27 @@ impl MiniCut {
                             }
                         });
                     });
+                    // Search by name: every word typed must appear.
+                    ui.horizontal(|ui| {
+                        let clear = !self.library_search.is_empty();
+                        let field = ui.add_sized(
+                            [ui.available_width() - if clear { 24.0 } else { 0.0 }, 24.0],
+                            egui::TextEdit::singleline(&mut self.library_search)
+                                .hint_text("Search media")
+                                .margin(Vec2::new(8.0, 4.0)),
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("test-media-search"), field.rect)
+                        });
+                        if field.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                            self.library_search.clear();
+                        }
+                        if clear && icon(ui, "×", "Clear the search").clicked() {
+                            self.library_search.clear();
+                        }
+                    });
+                    ui.add_space(2.0);
                     // Filter by kind.
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -3089,6 +3113,12 @@ impl MiniCut {
                         }
                     });
                     ui.add_space(8.0);
+                    let words: Vec<String> = self
+                        .library_search
+                        .to_lowercase()
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect();
                     let visible: Vec<Media> = self
                         .project
                         .media
@@ -3097,8 +3127,23 @@ impl MiniCut {
                             self.library_filter == 0
                                 || self.library_filter == media_kind(m) as usize + 1
                         })
+                        .filter(|m| {
+                            let name = m.name.to_lowercase();
+                            words.iter().all(|w| name.contains(w.as_str()))
+                        })
                         .cloned()
                         .collect();
+                    // Hidden items leave the selection, so Delete only acts on what is shown.
+                    self.library
+                        .ids
+                        .retain(|id| visible.iter().any(|m| m.id == *id));
+                    if self
+                        .library
+                        .primary
+                        .is_some_and(|id| !self.library.ids.contains(&id))
+                    {
+                        self.library.primary = None;
+                    }
                     let order: Vec<u64> = visible.iter().map(|m| m.id).collect();
                     let mut actions = LibraryActions::default();
                     // Room at the bottom for the expand button.
@@ -3144,14 +3189,15 @@ impl MiniCut {
                             }
                             if visible.is_empty() {
                                 ui.add_space(20.0);
+                                let note = if self.project.media.is_empty() {
+                                    "Import with + or drop files and folders here".to_string()
+                                } else if words.is_empty() {
+                                    "Nothing of this kind".to_string()
+                                } else {
+                                    format!("No media matches “{}”", self.library_search.trim())
+                                };
                                 ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Import with + or drop files and folders here",
-                                        )
-                                        .size(11.0)
-                                        .color(muted()),
-                                    )
+                                    ui.label(egui::RichText::new(note).size(11.0).color(muted()))
                                 });
                             }
                             #[cfg(test)]
@@ -6010,6 +6056,7 @@ mod timeline_tests {
             media_rename: None,
             media_expanded: false,
             library_filter: 0,
+            library_search: String::new(),
             media_drag: None,
             add_top: false,
             drop_zone: None,
@@ -6657,6 +6704,10 @@ mod timeline_tests {
         let title = |app: &MiniCut| app.project.tracks.items.last().unwrap().typography.clone();
         assert!(title(&app).fade_in > 60, "{}", title(&app).fade_in);
         assert_eq!(app.project.version, 16);
+        tab(&mut app, "Layout");
+        slide(&mut app, "Line height", true);
+        assert_eq!(title(&app).line_height, 2.5);
+        assert_eq!(app.project.version, 17);
         tab(&mut app, "Style");
         assert_eq!(app.layers.text_tab, text::TextTab::Style);
         assert!(ctx
@@ -7366,6 +7417,73 @@ mod timeline_tests {
             .map(|i| (i.start, i.duration))
             .collect();
         assert_eq!(spans, [(10, 40), (50, 40)]);
+    }
+    #[test]
+    fn media_search_narrows_the_library_and_its_selection() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        for (id, name) in [
+            (2, "Beach sunset.mov"),
+            (3, "beach drone.mp4"),
+            (4, "Interview.mov"),
+        ] {
+            let mut m = app.project.media[0].clone();
+            m.id = id;
+            m.name = name.into();
+            app.project.media.push(m);
+        }
+        app.project.next_id = 10;
+        let draw = |app: &mut MiniCut, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 850.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.media_panel(ctx),
+            );
+        };
+        let shown = |app: &mut MiniCut| {
+            ctx.data_mut(|d| {
+                for id in 1..=4 {
+                    d.remove::<Rect>(egui::Id::new(format!("test-media-{id}")));
+                }
+            });
+            draw(app, vec![]);
+            (1..=4)
+                .filter(|id| {
+                    ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(format!("test-media-{id}"))))
+                        .is_some()
+                })
+                .collect::<Vec<u64>>()
+        };
+        assert_eq!(shown(&mut app), [1, 2, 3, 4]);
+        app.library.replace([2, 4]);
+        // Typed into the field: words match anywhere in the name, in any case and order.
+        let field = ctx.data(|d| {
+            d.get_temp::<Rect>(egui::Id::new("test-media-search"))
+                .unwrap()
+        });
+        let none = egui::Modifiers::default();
+        draw(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(field.center()),
+                mouse(field.center(), true, none),
+            ],
+        );
+        draw(&mut app, vec![mouse(field.center(), false, none)]);
+        draw(&mut app, vec![egui::Event::Text("SUNSET bea".into())]);
+        assert_eq!(app.library_search, "SUNSET bea");
+        assert_eq!(shown(&mut app), [2]);
+        // The hidden interview left the selection; the shown beach clip stays selected.
+        assert_eq!(app.library.ids, HashSet::from([2]));
+        app.library_search = "beach".into();
+        assert_eq!(shown(&mut app), [2, 3]);
+        app.library_search = "nothing like it".into();
+        assert!(shown(&mut app).is_empty());
+        app.library_search.clear();
+        assert_eq!(shown(&mut app), [1, 2, 3, 4]);
     }
     #[test]
     fn library_items_are_box_selected_renamed_deleted_and_widened() {
