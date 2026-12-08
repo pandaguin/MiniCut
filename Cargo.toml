@@ -1,6 +1,6 @@
 [package]
 name = "minicut"
-version = "0.24.14"
+version = "0.24.15"
 edition = "2021"
 rust-version = "1.88"
 description = "A small, proxy-first video editor for macOS"

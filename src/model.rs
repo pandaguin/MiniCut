@@ -697,9 +697,21 @@ impl Project {
     }
     /// Moves the clips in `ids`, keeping their order, to the cut at `at` (a time on the
     /// timeline as it is now). Returns whether the order changed. Crossfades survive only
-    /// between clips that are still next to each other; the other tracks stay where they are.
+    /// between clips that are still next to each other; items on the other tracks go with the
+    /// clip they start over (see [`Tracks::rearrange`]).
     pub fn move_clips(&mut self, ids: &HashSet<u64>, at: Tick) -> bool {
         let order: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let starts = |clips: &[Clip]| -> std::collections::HashMap<u64, (Tick, Tick)> {
+            let mut t = 0;
+            clips
+                .iter()
+                .map(|c| {
+                    t += c.duration;
+                    (c.id, (t - c.duration, c.duration))
+                })
+                .collect()
+        };
+        let was = starts(&self.clips);
         let joins: HashSet<(u64, u64)> = order.windows(2).map(|p| (p[0], p[1])).collect();
         // The clips before the cut.
         let mut index = 0;
@@ -725,6 +737,14 @@ impl Project {
         if self.clips.iter().map(|c| c.id).eq(order.iter().copied()) {
             return false;
         }
+        // Titles, music and top-track pictures go with the footage they were over.
+        let now = starts(&self.clips);
+        let moves: Vec<(Tick, Tick, Tick)> = now
+            .iter()
+            .map(|(id, (new, len))| (was[id].0, *len, *new))
+            .collect();
+        let total = self.duration();
+        self.tracks.rearrange(&moves, total);
         for i in 0..self.clips.len() {
             let next = self.clips.get(i + 1).map(|c| c.id);
             if next.is_none_or(|n| !joins.contains(&(self.clips[i].id, n))) {
@@ -1154,6 +1174,32 @@ mod tests {
         assert!(!p.move_clips(&HashSet::from([ids[0], ids[2]]), 100));
         assert!(!p.move_clips(&HashSet::from([ids[0]]), 0));
         assert_eq!(p.duration(), 300);
+        assert!(p.validate().is_ok());
+        // Items on the other tracks travel with the clip they start over.
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let ids: Vec<u64> = p.clips.iter().map(|c| c.id).collect();
+        for start in [10, 120, 250] {
+            let id = p.alloc_id();
+            p.tracks.items.push(crate::tracks::Item {
+                id,
+                kind: crate::tracks::Kind::Text,
+                start,
+                duration: 30,
+                source_in: 0,
+                media: None,
+                text: "Hi".into(),
+                typography: Default::default(),
+                effects: Default::default(),
+            });
+        }
+        let starts = |p: &Project| p.tracks.items.iter().map(|i| i.start).collect::<Vec<_>>();
+        // First clip to the end: its title goes to 210, the others move back 100.
+        assert!(p.move_clips(&HashSet::from([ids[0]]), 300));
+        assert_eq!(starts(&p), [210, 20, 150]);
+        assert!(p.move_clips(&HashSet::from([ids[0]]), 0));
+        assert_eq!(starts(&p), [10, 120, 250]);
         assert!(p.validate().is_ok());
     }
     #[test]

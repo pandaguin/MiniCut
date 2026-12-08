@@ -1587,13 +1587,11 @@ impl MiniCut {
         }
         self.changed(before);
     }
-    /// ⌘C: the selected main-track clips, or else the selected track item.
+    /// ⌘C: the selected main-track clips, or else the selected track items.
     fn copy_selection(&mut self, ctx: &egui::Context) -> bool {
         use minicut::clipboard::Clipboard;
         let copied = if self.selection.ids.is_empty() {
-            self.layers
-                .selected
-                .and_then(|id| Clipboard::items(&self.project, &[id]))
+            Clipboard::items(&self.project, &self.selected_items())
         } else {
             Clipboard::clips(&self.project, &self.selection.ids)
         };
@@ -1630,6 +1628,18 @@ impl MiniCut {
             minicut::clipboard::Clipboard::Items(_) => {
                 self.selection.set(None);
                 self.layers.selected = ids.first().copied();
+                // Pasted titles stay selected together, like the ones that were copied.
+                self.layers.group = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.project
+                            .tracks
+                            .items
+                            .iter()
+                            .any(|i| i.id == *id && i.kind == minicut::tracks::Kind::Text)
+                    })
+                    .collect();
                 // A pasted title is the one the Text panel edits, not the one it was copied from.
                 if let Some(title) = ids.iter().find(|id| {
                     self.project
@@ -1647,14 +1657,12 @@ impl MiniCut {
     }
     fn remove_selected(&mut self) {
         let before = self.project.clone();
-        // A selected optional-track item is deleted on its own.
-        if let Some(id) = self
-            .layers
-            .selected
-            .filter(|_| self.selection.ids.is_empty())
-        {
-            self.project.tracks.items.retain(|i| i.id != id);
+        // Selected optional-track items are deleted on their own.
+        let items = self.selected_items();
+        if !items.is_empty() && self.selection.ids.is_empty() {
+            self.project.tracks.items.retain(|i| !items.contains(&i.id));
             self.layers.selected = None;
+            self.layers.group.clear();
             self.changed(before);
             return;
         }
@@ -6861,10 +6869,44 @@ mod timeline_tests {
         let title = |app: &MiniCut| app.project.tracks.items.last().unwrap().typography.clone();
         assert!(title(&app).fade_in > 60, "{}", title(&app).fade_in);
         assert_eq!(app.project.version, 16);
+        // With a second title selected too, the look goes to both; the words stay each's own.
+        let other = app.project.alloc_id();
+        app.project.tracks.items.insert(
+            0,
+            minicut::tracks::Item {
+                id: other,
+                kind: minicut::tracks::Kind::Text,
+                start: 100,
+                duration: 30,
+                source_in: 0,
+                media: None,
+                text: "Second".into(),
+                typography: Default::default(),
+                effects: Default::default(),
+            },
+        );
+        app.layers.selected = Some(id);
+        app.layers.group = HashSet::from([id, other]);
         tab(&mut app, "Layout");
         slide(&mut app, "Line height", true);
         assert_eq!(title(&app).line_height, 2.5);
         assert_eq!(app.project.version, 17);
+        let second = &app.project.tracks.items[0];
+        assert_eq!(
+            (second.typography.line_height, second.text.as_str()),
+            (2.5, "Second")
+        );
+        assert_eq!(second.typography.fade_in, 0);
+        // One undo puts both back.
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(
+            title(&app).line_height,
+            minicut::tracks::DEFAULT_LINE_HEIGHT
+        );
+        assert_eq!(
+            app.project.tracks.items[0].typography.line_height,
+            minicut::tracks::DEFAULT_LINE_HEIGHT
+        );
         tab(&mut app, "Style");
         assert_eq!(app.layers.text_tab, text::TextTab::Style);
         assert!(ctx
@@ -8101,6 +8143,106 @@ mod timeline_tests {
             .collect();
         assert!(matches!(&events[0], Event::Error(e) if e.contains("offline")));
         assert!(matches!(events[1], Event::Done));
+    }
+    #[test]
+    fn titles_are_selected_together_moved_together_and_deleted_together() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        for (id, start) in [(70, 20), (71, 50), (72, 100)] {
+            app.project.tracks.items.push(minicut::tracks::Item {
+                id,
+                kind: minicut::tracks::Kind::Text,
+                start,
+                duration: 20,
+                source_in: 0,
+                media: None,
+                text: format!("Title {id}"),
+                typography: Default::default(),
+                effects: Default::default(),
+            });
+        }
+        app.project.next_id = 80;
+        // Wide enough that each title has a middle to grab between its trim ends.
+        app.zoom = 120.0;
+        reset_view(&ctx, &mut app);
+        let none = egui::Modifiers::default();
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let (rows, center, anchor) = ctx.data(|d| {
+            d.get_temp::<([Rect; 3], f32, f64)>(egui::Id::new("test-rows"))
+                .unwrap()
+        });
+        let zoom = app.zoom;
+        let at = |t: f32| {
+            Pos2::new(
+                center + (t - anchor as f32) / 30.0 * zoom,
+                rows[0].center().y,
+            )
+        };
+        let click = |app: &mut MiniCut, p: Pos2, mods: egui::Modifiers| {
+            // Far enough apart in time not to count as a double-click.
+            for _ in 0..30 {
+                frame(&ctx, app, vec![]);
+            }
+            frame(&ctx, app, vec![egui::Event::PointerMoved(p)]);
+            frame(&ctx, app, vec![mouse(p, true, mods)]);
+            frame(&ctx, app, vec![mouse(p, false, mods)]);
+            frame(&ctx, app, vec![]);
+        };
+        let slide = |app: &mut MiniCut, from: Pos2, to: Pos2| {
+            frame(&ctx, app, vec![egui::Event::PointerMoved(from)]);
+            frame(&ctx, app, vec![mouse(from, true, none)]);
+            for step in 1..=5 {
+                frame(
+                    &ctx,
+                    app,
+                    vec![egui::Event::PointerMoved(
+                        from + (to - from) * (step as f32 / 5.0),
+                    )],
+                );
+            }
+            frame(&ctx, app, vec![mouse(to, false, none)]);
+            frame(&ctx, app, vec![]);
+        };
+        let starts = |app: &MiniCut| {
+            app.project
+                .tracks
+                .items
+                .iter()
+                .map(|i| i.start)
+                .collect::<Vec<_>>()
+        };
+        // A click selects one title, ⇧-click adds another.
+        click(&mut app, at(30.0), none);
+        assert_eq!(app.selected_items(), [70]);
+        click(&mut app, at(60.0), shift);
+        assert_eq!(app.selected_items(), [70, 71]);
+        assert_eq!(app.layers.text_selected, Some(71));
+        // Dragging one of them moves both, keeping the 10 ticks between them.
+        slide(&mut app, at(60.0), at(70.0));
+        assert_eq!(starts(&app), [30, 60, 100]);
+        assert_eq!(app.selected_items(), [70, 71]);
+        // They stop at the next title, as one block.
+        slide(&mut app, at(70.0), at(140.0));
+        assert_eq!(starts(&app), [50, 80, 100]);
+        // Each move is one undo step.
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(starts(&app), [30, 60, 100]);
+        // ⇧-click on a selected title takes it out.
+        click(&mut app, at(65.0), shift);
+        assert_eq!(app.selected_items(), [70]);
+        // A plain click on empty space clears; a box across the lane selects what it touches.
+        click(&mut app, at(5.0), none);
+        assert!(app.selected_items().is_empty());
+        slide(&mut app, at(2.0), at(105.0));
+        assert_eq!(app.selected_items(), [70, 71, 72]);
+        // ⌘C copies all three; Delete removes all three as one step.
+        key(&ctx, &mut app, Key::Delete, none);
+        assert!(app.project.tracks.items.is_empty());
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(starts(&app), [30, 60, 100]);
     }
     #[test]
     fn text_position_drag_undo_and_empty_text_roundtrip() {

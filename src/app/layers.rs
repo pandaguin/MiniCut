@@ -35,6 +35,12 @@ pub(super) struct LayerUi {
     pub(super) drag: Option<GainDrag>,
     /// The selected optional-track item (instead of main-track clips).
     pub(super) selected: Option<u64>,
+    /// Items selected together with `selected` (⇧-click or a box), all on its track. Only
+    /// counts while it holds `selected`; see [`MiniCut::selected_items`].
+    pub(super) group: std::collections::HashSet<u64>,
+    /// A box being drawn on a track: its track, where it started and what was already
+    /// selected (kept when ⇧ was held).
+    marquee: Option<(Kind, Pos2, std::collections::HashSet<u64>)>,
     pub(super) item_drag: Option<ItemDrag>,
 }
 /// A row's input this frame: its kind, response, and the item under the pointer with the
@@ -46,6 +52,8 @@ pub(super) struct ItemDrag {
     origin: f32,
     pub(super) original: Item,
     before: Project,
+    /// Moving every selected item on the track together.
+    group: bool,
 }
 enum GainTarget {
     Point(usize),
@@ -430,6 +438,7 @@ impl MiniCut {
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new("test-rows"), (rows, center, anchor)));
         let mut rows_input = Vec::new();
+        let chosen = self.selected_items();
         for (kind, (r, sym)) in ROWS.into_iter().zip(rows.into_iter().zip(["T", "B", "♫"])) {
             let focused = self.layers.focus == Some(kind);
             if button(
@@ -468,7 +477,7 @@ impl MiniCut {
                     Kind::Audio => theme::c(Color32::from_rgb(44, 68, 58)),
                 };
                 p.rect_filled(bounds, 2, color);
-                if self.layers.selected == Some(item.id) {
+                if chosen.contains(&item.id) {
                     p.rect_stroke(
                         bounds,
                         2,
@@ -545,19 +554,54 @@ impl MiniCut {
                     });
                     near.first().map(|i| ((*i).clone(), p))
                 });
-            let sense = if hover.is_some() || self.layers.item_drag.is_some() {
+            // A box can be drawn on empty space, except over the music lane's volume line.
+            let boxes = !(kind == Kind::Audio && self.layers.automation);
+            let sense = if hover.is_some() || self.layers.item_drag.is_some() || boxes {
                 Sense::click_and_drag()
             } else {
                 Sense::click()
             };
             let response = ui.interact(r, ui.id().with(("optional row", sym)), sense);
             if response.clicked() && !response.double_clicked() {
-                // A click selects the item (or nothing); main-track clips are deselected.
-                self.layers.selected = hover.as_ref().map(|(i, _)| i.id);
-                if let Some((item, _)) = &hover {
-                    self.selection.set(None);
-                    if kind == Kind::Text {
-                        self.layers.text_selected = Some(item.id);
+                let shift = adding(ui);
+                match &hover {
+                    // ⇧-click adds the item to the selection, or takes it out.
+                    Some((item, _)) if shift => {
+                        let mut ids: std::collections::HashSet<u64> = chosen
+                            .iter()
+                            .copied()
+                            .filter(|id| {
+                                self.project
+                                    .tracks
+                                    .items
+                                    .iter()
+                                    .any(|i| i.id == *id && i.kind == kind)
+                            })
+                            .collect();
+                        let primary = if ids.remove(&item.id) {
+                            None
+                        } else {
+                            ids.insert(item.id);
+                            Some(item.id)
+                        };
+                        if ids.is_empty() {
+                            self.layers.selected = None;
+                            self.layers.group.clear();
+                        } else {
+                            self.select_items(ids, primary);
+                        }
+                    }
+                    Some(_) | None if shift => {}
+                    _ => {
+                        // A click selects the item (or nothing); main-track clips are deselected.
+                        self.layers.group.clear();
+                        self.layers.selected = hover.as_ref().map(|(i, _)| i.id);
+                        if let Some((item, _)) = &hover {
+                            self.selection.set(None);
+                            if kind == Kind::Text {
+                                self.layers.text_selected = Some(item.id);
+                            }
+                        }
                     }
                 }
             }
@@ -586,20 +630,88 @@ impl MiniCut {
                     });
                     near.first().map(|i| ((*i).clone(), p))
                 });
+            // A drag that starts on empty space draws a box that selects what it touches.
+            if boxes
+                && response.drag_started()
+                && pressed.is_none()
+                && self.layers.item_drag.is_none()
+                && self.layers.drag.is_none()
+                && self.layers.marquee.is_none()
+            {
+                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    let keep = if adding(ui) {
+                        chosen.iter().copied().collect()
+                    } else {
+                        Default::default()
+                    };
+                    self.layers.marquee = Some((kind, origin, keep));
+                }
+            }
+            if let Some((_, origin, keep)) =
+                self.layers.marquee.clone().filter(|(k, ..)| *k == kind)
+            {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let area = Rect::from_two_pos(
+                        Pos2::new(origin.x, r.top() + 1.),
+                        Pos2::new(pos.x, r.bottom() - 1.),
+                    );
+                    ui.painter().with_clip_rect(r).rect_filled(
+                        area,
+                        0,
+                        theme::c(Color32::from_rgba_unmultiplied(190, 215, 179, 35)),
+                    );
+                    ui.painter().with_clip_rect(r).rect_stroke(
+                        area,
+                        0,
+                        Stroke::new(1.0_f32, accent()),
+                        StrokeKind::Inside,
+                    );
+                    let (a, b) = (tick(area.left()), tick(area.right()));
+                    let mut ids = keep.clone();
+                    ids.extend(
+                        self.project
+                            .tracks
+                            .items
+                            .iter()
+                            .filter(|i| i.kind == kind && i.start < b.max(a + 1) && i.end() > a)
+                            .map(|i| i.id),
+                    );
+                    if ids.is_empty() {
+                        self.layers.selected = None;
+                        self.layers.group.clear();
+                    } else {
+                        self.select_items(ids, None);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    self.layers.marquee = None;
+                }
+            }
             // Like the main track's corners: up to 24 points in from either edge (half the
             // item when it is narrow) trims that edge.
-            let grab = pressed.or(hover).map(|(i, p)| {
-                let (left, right) = (x(i.start), x(i.end()));
-                let zone = 24f32.min((right - left) / 2.);
-                let edge = if p.x - left <= zone {
-                    Some(true)
-                } else if right - p.x <= zone {
-                    Some(false)
-                } else {
-                    None
-                };
-                (i, edge)
-            });
+            let grab = pressed
+                .or(hover)
+                .filter(|_| self.layers.marquee.is_none())
+                .map(|(i, p)| {
+                    let (left, right) = (x(i.start), x(i.end()));
+                    // One of several selected items keeps a middle to grab them all by, however
+                    // narrow it is.
+                    let share = if chosen.len() > 1 && chosen.contains(&i.id) {
+                        4.
+                    } else {
+                        2.
+                    };
+                    let zone = 24f32.min((right - left) / share);
+                    let edge = if p.x - left <= zone {
+                        Some(true)
+                    } else if right - p.x <= zone {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    (i, edge)
+                });
             // The green corner triangle on the edge that would be (or is being) trimmed.
             let shown = match &self.layers.item_drag {
                 Some(d) if d.original.kind == kind => d.edge.map(|e| (d.original.id, e)),
@@ -685,6 +797,52 @@ impl MiniCut {
     }
     /// D: splits the selected text, top-track or music item at the playhead. The main track is
     /// left as it is.
+    /// The selected optional-track items, by start: the group when there is one, otherwise
+    /// just the selected item.
+    pub(super) fn selected_items(&self) -> Vec<u64> {
+        let Some(primary) = self.layers.selected else {
+            return Vec::new();
+        };
+        let items = &self.project.tracks.items;
+        let Some(kind) = items.iter().find(|i| i.id == primary).map(|i| i.kind) else {
+            return Vec::new();
+        };
+        if !self.layers.group.contains(&primary) {
+            return vec![primary];
+        }
+        let mut chosen: Vec<&Item> = items
+            .iter()
+            .filter(|i| i.kind == kind && self.layers.group.contains(&i.id))
+            .collect();
+        chosen.sort_by_key(|i| i.start);
+        chosen.iter().map(|i| i.id).collect()
+    }
+    /// Makes `ids` (all on one track) the selection, with `primary` the one the panels edit.
+    fn select_items(&mut self, ids: std::collections::HashSet<u64>, primary: Option<u64>) {
+        let primary = primary.filter(|p| ids.contains(p)).or_else(|| {
+            self.project
+                .tracks
+                .items
+                .iter()
+                .filter(|i| ids.contains(&i.id))
+                .min_by_key(|i| i.start)
+                .map(|i| i.id)
+        });
+        self.layers.group = ids;
+        self.layers.selected = primary;
+        if let Some(id) = primary {
+            self.selection.set(None);
+            if self
+                .project
+                .tracks
+                .items
+                .iter()
+                .any(|i| i.id == id && i.kind == Kind::Text)
+            {
+                self.layers.text_selected = Some(id);
+            }
+        }
+    }
     pub(super) fn split_item(&mut self) {
         let t = self.playhead;
         let Some(item) = self
@@ -740,6 +898,13 @@ impl MiniCut {
                 }
                 self.playing = false;
                 self.playback.stop();
+                // Grabbing the middle of one of several selected items moves them all.
+                let group = edge.is_none()
+                    && self.selected_items().len() > 1
+                    && self.selected_items().contains(&item.id);
+                if !group {
+                    self.layers.group.clear();
+                }
                 self.layers.selected = Some(item.id);
                 self.selection.set(None);
                 if *kind == Kind::Text {
@@ -750,6 +915,7 @@ impl MiniCut {
                     origin: ctx.input(|i| i.pointer.press_origin()).map_or(0.0, |p| p.x),
                     original: item,
                     before: self.project.clone(),
+                    group,
                 });
             }
         }
@@ -762,6 +928,45 @@ impl MiniCut {
         let dt = ((pos.x - drag.origin) / zoom * 30.).round() as Tick;
         let o = &drag.original;
         let total = self.project.duration();
+        if drag.group {
+            // All selected items move by the same amount, so the spaces between them stay.
+            // They stop at the start, the end and at any other item on the track.
+            let ids: std::collections::HashSet<u64> = self.layers.group.clone();
+            let base = &drag.before.tracks.items;
+            let (moving, staying): (Vec<&Item>, Vec<&Item>) = base
+                .iter()
+                .filter(|i| i.kind == o.kind)
+                .partition(|i| ids.contains(&i.id));
+            let mut lo = -moving.iter().map(|i| i.start).min().unwrap_or(0);
+            let mut hi = total - moving.iter().map(|i| i.end()).max().unwrap_or(total);
+            for m in &moving {
+                for s in &staying {
+                    if s.end() <= m.start {
+                        lo = lo.max(s.end() - m.start);
+                    } else if s.start >= m.end() {
+                        hi = hi.min(s.start - m.end());
+                    }
+                }
+            }
+            let dt = dt.clamp(lo, hi.max(lo));
+            for slot in self.project.tracks.items.iter_mut() {
+                if let Some(start) = base
+                    .iter()
+                    .find(|i| i.id == slot.id && ids.contains(&i.id))
+                    .map(|i| i.start)
+                {
+                    slot.start = start + dt;
+                }
+            }
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                let before = self.layers.item_drag.take().unwrap().before;
+                self.project = before;
+            } else if ctx.input(|i| !i.pointer.primary_down()) {
+                let before = self.layers.item_drag.take().unwrap().before;
+                self.changed(before);
+            }
+            return;
+        }
         // Positions are worked out from the track as it was when the drag began, so pushed
         // neighbours follow the pointer back as well as forward.
         let base = &drag.before.tracks.items;
@@ -1109,4 +1314,17 @@ impl MiniCut {
         }
         captured
     }
+}
+
+/// ⇧ or ⌘ held: a click or box adds to the track selection. Read from the press as well, as
+/// the main track does, so a press that carries the key counts.
+fn adding(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.modifiers.shift
+            || i.modifiers.command
+            || i.events.iter().any(|e| {
+                matches!(e, egui::Event::PointerButton { modifiers, .. }
+                    if modifiers.shift || modifiers.command)
+            })
+    })
 }

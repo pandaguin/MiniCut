@@ -57,7 +57,7 @@ Import videos, photos and sound files with **+**, ⌘I or by dropping them on th
 
 Three extra tracks open from the icons beside the timeline:
 
-- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, line height, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Drag a title on the preview to place it.
+- **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, line height, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Select several titles (⇧-click, or drag a box across the text lane) to move them together or change their look all at once. Drag a title on the preview to place it.
 - **Top track (B-roll):** cut-aways that cover the picture while the main sound keeps playing.
 - **Music:** a soundtrack under your clips, with **volume points** to duck it under speech.
 
@@ -172,7 +172,7 @@ The playhead stays in the middle of the timeline and the footage moves beneath i
 
 ### Cut & trim
 
-Every deletion ripples: the clips after it move up to close the gap, and titles, top-track pictures, music and volume points after it move with them. Adding clips in the middle, trimming, or changing a clip's speed moves them all the same way. Splits keep the clip's effects, and each part can then be adjusted on its own.
+Every deletion ripples: the clips after it move up to close the gap, and titles, top-track pictures, music and volume points after it move with them. Adding clips in the middle, trimming, changing a clip's speed, or dragging clips to another cut moves them all the same way. Splits keep the clip's effects, and each part can then be adjusted on its own.
 
 | Keys | What it does |
 |---|---|
@@ -185,7 +185,7 @@ Every deletion ripples: the clips after it move up to close the gap, and titles,
 | ⌥ drag | Remove the boxed time across all clips |
 | Delete | Remove the selected clips and close the gaps |
 | Drag a bottom corner | Trim, or drag outward to restore footage |
-| Drag a selected clip | Move it, and any other selected clips, to another cut |
+| Drag a selected clip | Move it, and any other selected clips, to another cut; titles, music and top-track items over them go along |
 | F | Hold the frame at the playhead for 1.5 s |
 | ⌘C / ⌘X / ⌘V | Copy, cut and paste the selected clips, or a selected text, top or music item, at the playhead |
 | Escape | Cancel a trim while dragging |
@@ -247,11 +247,13 @@ The type, stacked-frame and waveform icons beside the timeline open the text, to
 | Double-click a lane | Add an item there |
 | Double-click an item | Edit it |
 | Click | Select an item |
-| Drag the middle | Move it between its neighbours |
+| ⇧-click | Add an item to the selection, or take it out |
+| Drag across empty lane space | Select every item the box touches (with ⇧, add them) |
+| Drag the middle | Move it between its neighbours; several selected items move together, keeping their spacing |
 | Drag the right end | Trim, or drag out to lengthen and push later items along |
 | Drag the left end | Trim the start, or drag left to fill empty space first |
 | D | Split the selected item at the playhead |
-| Delete | Remove the selected item |
+| Delete | Remove the selected items |
 | Escape | Cancel a move or trim while dragging |
 | Drag text on the preview | Position a title |
 
@@ -259,6 +261,7 @@ The type, stacked-frame and waveform icons beside the timeline open the text, to
 
 - The green corner triangle shows which end a drag will trim.
 - Lengthening never overlaps: later items on the track move right to make room.
+- With several titles selected, changes to their look in the Text panel go to all of them; each keeps its own words and timing.
 - Top-track footage covers the picture while the main sound keeps playing.
 - With a top-track or music item selected, the Video and Audio panels edit that item.
 

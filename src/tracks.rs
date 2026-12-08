@@ -414,6 +414,32 @@ impl Tracks {
     /// changed): what starts on it moves to the same point of its footage, and what comes
     /// after it moves by the difference. Items keep their length where there is room, and
     /// are shortened where they would now run into the next item or past `total`.
+    /// Follows clips rearranged on the main track: `moves` holds each clip's old start, length
+    /// and new start. An item goes with the clip it starts over and keeps its length; where
+    /// that brings items on one track together, the earlier one is shortened. The volume
+    /// envelope stays where it is.
+    pub fn rearrange(&mut self, moves: &[(Tick, Tick, Tick)], total: Tick) {
+        for item in &mut self.items {
+            if let Some((old, _, new)) = moves
+                .iter()
+                .find(|(old, len, _)| *old <= item.start && item.start < old + len)
+            {
+                item.start = item.start - old + new;
+            }
+        }
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by_key(|&i| (self.items[i].kind as u8, self.items[i].start));
+        for (n, &i) in order.iter().enumerate() {
+            let next = order
+                .get(n + 1)
+                .map(|&j| &self.items[j])
+                .filter(|j| j.kind == self.items[i].kind)
+                .map_or(total, |j| j.start.min(total));
+            let item = &mut self.items[i];
+            item.duration = item.duration.min(next - item.start).max(1);
+            item.fit_fades();
+        }
+    }
     pub fn retime(&mut self, start: Tick, old: Tick, new: Tick, total: Tick) {
         if old <= 0 || old == new {
             return;

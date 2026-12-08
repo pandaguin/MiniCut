@@ -843,15 +843,24 @@ pub fn icon_button(
     );
     let color = if selected { accent() } else { muted() };
     let text = p.layout_no_wrap(name.to_string(), FontId::proportional(12.0), color);
-    let total = 18.0 + 6.0 + text.size().x;
+    // Narrow buttons draw the icon and label closer together.
+    let (slot, gap) = if 18.0 + 6.0 + text.size().x > width - 12.0 {
+        (14.0, 3.0)
+    } else {
+        (18.0, 6.0)
+    };
+    let total = slot + gap + text.size().x;
     let left = rect.center().x - total / 2.0;
     paint_icon(
         p,
-        Rect::from_center_size(Pos2::new(left + 9.0, rect.center().y), Vec2::splat(18.0)),
+        Rect::from_center_size(
+            Pos2::new(left + slot / 2.0, rect.center().y),
+            Vec2::splat(18.0),
+        ),
         icon,
     );
     p.galley(
-        Pos2::new(left + 24.0, rect.center().y - text.size().y / 2.0),
+        Pos2::new(left + slot + gap, rect.center().y - text.size().y / 2.0),
         text,
         color,
     );
@@ -1131,23 +1140,27 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, kind: &str) {
             }
         }
         "PlaceTop" | "PlaceMiddle" | "PlaceBottom" => {
-            // A frame with a line of text near its top, in its middle or near its bottom.
-            p.rect_stroke(
-                Rect::from_min_max(at(-8.0, -6.5), at(8.0, 6.5)),
-                1,
-                Stroke::new(1.0_f32, ink),
-                StrokeKind::Middle,
-            );
+            // Two short lines of text against a faint edge: under the top edge, between two
+            // marks at the middle, or on the bottom edge. Narrow, to leave room for the label.
+            let edge = Stroke::new(1.0_f32, dim);
+            let text = Stroke::new(1.6_f32, ink);
             let y = match kind {
-                "PlaceTop" => -3.5,
-                "PlaceMiddle" => 0.0,
-                _ => 3.5,
+                "PlaceTop" => {
+                    p.line_segment([at(-6.0, -6.0), at(6.0, -6.0)], edge);
+                    -2.5
+                }
+                "PlaceMiddle" => {
+                    p.line_segment([at(-6.0, 0.0), at(-4.5, 0.0)], edge);
+                    p.line_segment([at(4.5, 0.0), at(6.0, 0.0)], edge);
+                    -1.5
+                }
+                _ => {
+                    p.line_segment([at(-6.0, 6.0), at(6.0, 6.0)], edge);
+                    -0.5
+                }
             };
-            p.rect_filled(
-                Rect::from_min_max(at(-4.5, y - 1.1), at(4.5, y + 1.1)),
-                0,
-                ink,
-            );
+            p.line_segment([at(-3.5, y), at(3.5, y)], text);
+            p.line_segment([at(-2.5, y + 3.0), at(2.5, y + 3.0)], text);
         }
         _ => ring(dim),
     }

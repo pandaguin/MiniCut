@@ -102,6 +102,21 @@ impl MiniCut {
                 })
             });
         let mut item = active.map(|i| self.project.tracks.items[i].clone());
+        // The titles selected together on the timeline, when the one shown is one of them.
+        let group: Vec<u64> = self
+            .selected_items()
+            .into_iter()
+            .filter(|id| {
+                self.project
+                    .tracks
+                    .items
+                    .iter()
+                    .any(|i| i.id == *id && i.kind == Kind::Text)
+            })
+            .collect();
+        let shown = item.as_ref().map(|i| i.id);
+        let several =
+            (group.len() > 1 && shown.is_some_and(|id| group.contains(&id))).then_some(group.len());
         let mut add = false;
         let mut remove = false;
         let mut reveal = false;
@@ -135,6 +150,12 @@ impl MiniCut {
                         }
                     }
                 });
+                if let Some(n) = several {
+                    ui.label(
+                        egui::RichText::new(format!("{n} titles selected · changes to the look apply to all"))
+                            .size(11.0).color(muted()),
+                    );
+                }
                 ui.add_space(6.0);
                 let tab = self.layers.text_tab;
                 egui::ScrollArea::vertical()
@@ -400,6 +421,40 @@ impl MiniCut {
             }));
         if let (Some(index), Some(mut item)) = (active, item) {
             let (w, h) = self.project.canvas();
+            // With several titles selected, a change to the look goes to all of them; what
+            // each one says and where it sits in time stay its own.
+            let others: Vec<usize> = if group.len() > 1 && group.contains(&item.id) {
+                let old = &self.project.tracks.items[index].typography;
+                let mut changed = Vec::new();
+                for (i, other) in self.project.tracks.items.iter().enumerate() {
+                    if i == index || !group.contains(&other.id) {
+                        continue;
+                    }
+                    let mut copy = other.clone();
+                    copy.typography = carry_style(old, &item.typography, &other.typography);
+                    copy.fit_fades();
+                    minicut::tracks::keep_aligned_edge(other, &mut copy, w as f32, h as f32);
+                    if copy != *other {
+                        changed.push((i, copy));
+                    }
+                }
+                if !changed.is_empty() && self.layers.text_before.is_none() {
+                    self.layers.text_before = Some(self.project.clone());
+                }
+                changed
+                    .into_iter()
+                    .map(|(i, copy)| {
+                        self.project.tracks.items[i] = copy;
+                        i
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !others.is_empty() {
+                self.dirty_at = Some(Instant::now());
+                self.request_preview(Duration::from_millis(35));
+            }
             minicut::tracks::keep_aligned_edge(
                 &self.project.tracks.items[index],
                 &mut item,
@@ -448,8 +503,18 @@ impl MiniCut {
                 .text_before
                 .take()
                 .unwrap_or_else(|| self.project.clone());
-            if let Some(i) = active {
-                self.project.tracks.items.remove(i);
+            if let Some(id) = active.map(|i| self.project.tracks.items[i].id) {
+                // Every selected title goes when the one shown is among them.
+                let gone: std::collections::HashSet<u64> = if group.contains(&id) {
+                    group.iter().copied().collect()
+                } else {
+                    [id].into()
+                };
+                self.project.tracks.items.retain(|i| !gone.contains(&i.id));
+                if self.layers.selected.is_some_and(|s| gone.contains(&s)) {
+                    self.layers.selected = None;
+                    self.layers.group.clear();
+                }
             }
             self.layers.text_selected = None;
             self.changed(before);
@@ -603,4 +668,27 @@ fn title_style_card(ui: &mut egui::Ui, index: usize, width: f32) -> bool {
             .rect_stroke(rect, 5, Stroke::new(1.0_f32, accent()), StrokeKind::Inside);
     }
     response.on_hover_text(TEXT_STYLES[index]).clicked()
+}
+
+/// `other` with every look setting that differs between `old` and `new` taken from `new`. The
+/// subtitle is a title's own words, so it is left alone.
+fn carry_style(
+    old: &minicut::tracks::Typography,
+    new: &minicut::tracks::Typography,
+    other: &minicut::tracks::Typography,
+) -> minicut::tracks::Typography {
+    let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
+        (serde_json::to_value(old), serde_json::to_value(new))
+    else {
+        return other.clone();
+    };
+    let Ok(serde_json::Value::Object(mut out)) = serde_json::to_value(other) else {
+        return other.clone();
+    };
+    for (key, value) in new {
+        if key != "subtitle" && old.get(&key) != Some(&value) {
+            out.insert(key, value);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(out)).unwrap_or_else(|_| other.clone())
 }
