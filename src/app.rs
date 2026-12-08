@@ -1768,10 +1768,15 @@ impl MiniCut {
                     .selection
                     .replace(self.project.clips.iter().map(|c| c.id)),
                 Key::Space if !mods.command => self.toggle_play(),
-                Key::Backspace | Key::Delete if !mods.command && self.library_focus => {
+                // An empty library selection leaves Delete to the timeline.
+                Key::Backspace | Key::Delete
+                    if !mods.command && self.library_focus && !self.library.ids.is_empty() =>
+                {
                     self.delete_library_selection()
                 }
-                Key::Enter if !mods.any() && self.library_focus => self.start_media_rename(),
+                Key::Enter if !mods.any() && self.library_focus && !self.library.ids.is_empty() => {
+                    self.start_media_rename()
+                }
                 Key::Backspace | Key::Delete if !mods.command => self.remove_selected(),
                 Key::ArrowLeft | Key::ArrowRight => {
                     let frames = if mods.shift {
@@ -3232,8 +3237,10 @@ impl MiniCut {
                     });
                     if let Some((id, top, place)) = actions.add {
                         self.add_media(id, top, place);
+                        self.leave_library();
                     }
                     if let Some(id) = actions.append {
+                        self.leave_library();
                         if self.project.media(id).is_some_and(Media::audio_only) {
                             self.new_layer(minicut::tracks::Kind::Audio, self.playhead, Some(id));
                             return;
@@ -3610,6 +3617,14 @@ impl MiniCut {
         self.changed(before);
     }
     /// Removes the selected library items, and the clips made from them, in one undoable step.
+    /// After items go from the library onto the timeline: what was added stays selected there,
+    /// and the library lets go of them, so Delete cannot remove them from the library.
+    fn leave_library(&mut self) {
+        self.library.set(None);
+        self.library_anchor = None;
+        self.library_focus = false;
+        self.media_rename = None;
+    }
     fn delete_library_selection(&mut self) {
         let ids = std::mem::take(&mut self.library.ids);
         self.library.primary = None;
@@ -3719,6 +3734,8 @@ impl MiniCut {
             if let Some((lane, _)) = target {
                 let Some(zone) = &self.drop_zone else { return };
                 let tick = zone.tick(pos.x);
+                // Dropped items are deselected below, once the selection has been read.
+                let leave = |app: &mut Self| app.leave_library();
                 match lane {
                     DropLane::Main => {
                         // A selected item brings the rest of the selection, in library order.
@@ -3742,6 +3759,7 @@ impl MiniCut {
                     DropLane::Top => self.place_layer(minicut::tracks::Kind::Broll, id, tick),
                     DropLane::Music => self.place_layer(minicut::tracks::Kind::Audio, id, tick),
                 }
+                leave(self);
             }
         }
     }
@@ -7287,6 +7305,9 @@ mod timeline_tests {
             ),
             (90, 0)
         );
+        // The new clip is selected on the timeline and the library lets go of the item.
+        assert_eq!(app.selection.primary, Some(app.project.clips[0].id));
+        assert!(app.library.ids.is_empty() && !app.library_focus);
         assert!(app.history.undo(&mut app.project));
         // Dragging the item onto the main track inserts it at the nearest cut (60).
         draw(&mut app, vec![]);
@@ -7310,6 +7331,26 @@ mod timeline_tests {
         assert!(app.media_drag.is_none());
         let shape: Vec<_> = app.project.clips.iter().map(|c| c.duration).collect();
         assert_eq!(shape, [60, 90, 30, 60]);
+        // Delete now removes the dropped clip from the timeline, not the item from the library.
+        assert!(app.library.ids.is_empty());
+        assert_eq!(app.selection.primary, Some(app.project.clips[1].id));
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: none,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.shortcuts(ctx),
+        );
+        assert_eq!(app.project.media.len(), 1);
+        let shape: Vec<_> = app.project.clips.iter().map(|c| c.duration).collect();
+        assert_eq!(shape, [60, 30, 60]);
+        assert!(app.history.undo(&mut app.project));
         // On the top track, a taken spot puts the next item right after the one there.
         app.project.media[0].duration = 40;
         app.place_layer(minicut::tracks::Kind::Broll, 1, 10);

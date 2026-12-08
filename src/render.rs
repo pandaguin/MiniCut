@@ -68,15 +68,7 @@ impl Plan {
         if time < 0 || time >= project.duration() {
             return None;
         }
-        // The frame size comes from the first clip with a picture (not an audio file).
-        let canvas = project
-            .clips
-            .iter()
-            .filter_map(|c| project.media(c.media_id))
-            .find(|m| !m.audio_only())
-            .map_or((1280, 720), |m| (m.width, m.height));
-        // In the project's shape, within the proxy's size.
-        let canvas = project.frame_within(canvas);
+        let canvas = project.canvas();
         let input = |clip: &Clip, local| {
             Some(Input {
                 media: project.media(clip.media_id)?.clone(),

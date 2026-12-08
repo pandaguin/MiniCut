@@ -270,6 +270,24 @@ fn title_layout<'a>(text: &'a str, style: &'a Typography, w: f32, h: f32) -> Tit
         extra: extra * factor,
     }
 }
+/// After an edit that changes a title's width (its words, size or font), moves it so the
+/// side it is aligned to stays put: a left-aligned title grows to the right, a right-aligned
+/// one to the left. A centred title, a moved one or a change of alignment is left alone.
+pub fn keep_aligned_edge(old: &Item, new: &mut Item, w: f32, h: f32) {
+    let (a, b) = (&old.typography, &mut new.typography);
+    if a.alignment != b.alignment
+        || b.alignment == TextAlignment::Center
+        || a.position != b.position
+        || w <= 0.0
+    {
+        return;
+    }
+    let before = title_size(&old.text, a, w, h).0;
+    let after = title_size(&new.text, b, w, h).0;
+    // +1 keeps the left edge, -1 the right.
+    let side = 1.0 - 2.0 * b.alignment.fraction();
+    b.position[0] = (b.position[0] + side * (after - before) / 2.0 / w).clamp(0.0, 1.0);
+}
 pub fn title_size(text: &str, style: &Typography, w: f32, h: f32) -> (f32, f32, f32) {
     let l = title_layout(text, style, w, h);
     (
@@ -646,6 +664,56 @@ mod text_tests {
             };
             assert!(difference <= 2.0, "{alignment:?}: {difference}");
         }
+    }
+    #[test]
+    fn aligned_titles_keep_their_side_as_the_words_change() {
+        let edge = |item: &Item| {
+            let (w, ..) = title_size(&item.text, &item.typography, 1280., 720.);
+            let x = item.typography.position[0] * 1280.;
+            (x - w / 2., x + w / 2.)
+        };
+        for (alignment, keep_left) in [(TextAlignment::Left, true), (TextAlignment::Right, false)] {
+            let old = Item {
+                id: 1,
+                kind: Kind::Text,
+                start: 0,
+                duration: 30,
+                source_in: 0,
+                media: None,
+                text: "Hi".into(),
+                typography: Typography {
+                    alignment,
+                    position: [0.4, 0.5],
+                    ..Default::default()
+                },
+                effects: Default::default(),
+            };
+            let mut new = old.clone();
+            new.text = "Hello there, everyone".into();
+            keep_aligned_edge(&old, &mut new, 1280., 720.);
+            let ((l0, r0), (l1, r1)) = (edge(&old), edge(&new));
+            if keep_left {
+                assert!((l0 - l1).abs() < 0.5 && r1 > r0 + 100.);
+            } else {
+                assert!((r0 - r1).abs() < 0.5 && l1 < l0 - 100.);
+            }
+        }
+        // Centred titles still grow from the middle.
+        let old = Item {
+            id: 1,
+            kind: Kind::Text,
+            start: 0,
+            duration: 30,
+            source_in: 0,
+            media: None,
+            text: "Hi".into(),
+            typography: Default::default(),
+            effects: Default::default(),
+        };
+        let mut new = old.clone();
+        new.text = "Hello".into();
+        keep_aligned_edge(&old, &mut new, 1280., 720.);
+        assert_eq!(new.typography.position, old.typography.position);
     }
     #[test]
     fn titles_fade_in_and_out() {

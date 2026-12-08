@@ -444,6 +444,17 @@ impl Project {
         };
         (even(w), even(h))
     }
+    /// The preview's frame size: from the first clip with a picture (not an audio file), in
+    /// the project's shape, within that picture's size.
+    pub fn canvas(&self) -> (u32, u32) {
+        let first = self
+            .clips
+            .iter()
+            .filter_map(|c| self.media(c.media_id))
+            .find(|m| !m.audio_only())
+            .map_or((1280, 720), |m| (m.width, m.height));
+        self.frame_within(first)
+    }
     /// The largest frame of the project's shape that fits in `bounds` (the preview's limit).
     pub fn frame_within(&self, bounds: (u32, u32)) -> (u32, u32) {
         if keeps_source_shape(&self.aspect) {

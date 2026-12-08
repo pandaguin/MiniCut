@@ -380,7 +380,14 @@ impl MiniCut {
                         ).clicked();
                     });
             }));
-        if let (Some(index), Some(item)) = (active, item) {
+        if let (Some(index), Some(mut item)) = (active, item) {
+            let (w, h) = self.project.canvas();
+            minicut::tracks::keep_aligned_edge(
+                &self.project.tracks.items[index],
+                &mut item,
+                w as f32,
+                h as f32,
+            );
             if item != self.project.tracks.items[index]
                 && self
                     .project
