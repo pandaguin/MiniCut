@@ -1606,6 +1606,10 @@ impl MiniCut {
         let Some(copied) = self.clipboard.clone() else {
             return;
         };
+        // A text edit still open is its own undo step, before the paste.
+        if let Some(before) = self.layers.text_before.take() {
+            self.changed(before);
+        }
         let before = self.project.clone();
         let ids = copied.paste(&mut self.project, self.playhead);
         if ids.is_empty() {
@@ -1623,6 +1627,16 @@ impl MiniCut {
             minicut::clipboard::Clipboard::Items(_) => {
                 self.selection.set(None);
                 self.layers.selected = ids.first().copied();
+                // A pasted title is the one the Text panel edits, not the one it was copied from.
+                if let Some(title) = ids.iter().find(|id| {
+                    self.project
+                        .tracks
+                        .items
+                        .iter()
+                        .any(|i| i.id == **id && i.kind == minicut::tracks::Kind::Text)
+                }) {
+                    self.layers.text_selected = Some(*title);
+                }
             }
         }
         self.changed(before);
@@ -6318,6 +6332,7 @@ mod timeline_tests {
         });
         app.selection.set(None);
         app.layers.selected = Some(id);
+        app.layers.text_selected = Some(id);
         frame(&ctx, &mut app, vec![egui::Event::Copy]);
         app.playhead = 60;
         frame(
@@ -6332,6 +6347,8 @@ mod timeline_tests {
             (60, 30, "Title")
         );
         assert_eq!(app.layers.selected, Some(copy.id));
+        // The Text panel edits the copy, not the original it came from.
+        assert_eq!(app.layers.text_selected, Some(copy.id));
     }
     #[test]
     fn trackpad_scrubbing_pauses_and_playing_resumes_after() {
