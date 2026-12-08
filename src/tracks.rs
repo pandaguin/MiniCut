@@ -27,6 +27,12 @@ impl Item {
     pub fn end(&self) -> Tick {
         self.start.saturating_add(self.duration)
     }
+    /// Shortens a title's fades to fit after it was shortened.
+    pub fn fit_fades(&mut self) {
+        let t = &mut self.typography;
+        t.fade_out = t.fade_out.min(self.duration);
+        t.fade_in = t.fade_in.min(self.duration - t.fade_out);
+    }
     /// How visible a title is `local` ticks after it starts, with its fades.
     pub fn title_opacity(&self, local: f64) -> f32 {
         let fades = crate::transitions::Transitions {
@@ -324,6 +330,116 @@ impl Curve {
     }
 }
 impl Tracks {
+    /// Makes room for `amount` ticks inserted on the main track at `at`: items starting there
+    /// or later move right with the clips after the insertion, and so does the volume
+    /// envelope, which holds its level across the new stretch. An item already playing at
+    /// `at` stays where it is.
+    pub fn shift_from(&mut self, at: Tick, amount: Tick) {
+        if amount <= 0 {
+            return;
+        }
+        for item in &mut self.items {
+            if item.start >= at {
+                item.start += amount;
+            }
+        }
+        for curve in &mut self.curves {
+            if curve.0.iter().all(|p| p.0 < at) {
+                continue;
+            }
+            let level = curve.at(at as f64);
+            for point in &mut curve.0 {
+                if point.0 >= at {
+                    point.0 += amount;
+                }
+            }
+            curve.put(at, level);
+            curve.put(at + amount, level);
+        }
+    }
+    /// Closes the gap left by removing `a..b` from the main track: items after it move left
+    /// with the clips that follow, items wholly inside it go with the removed footage, and
+    /// items partly inside it lose the part that was removed. The volume envelope closes up
+    /// the same way.
+    pub fn remove_span(&mut self, a: Tick, b: Tick) {
+        let amount = b - a;
+        if amount <= 0 {
+            return;
+        }
+        self.items.retain(|i| !(i.start >= a && i.end() <= b));
+        for item in &mut self.items {
+            let end = item.end();
+            if item.start >= b {
+                item.start -= amount;
+            } else if item.start >= a {
+                // Starts inside: its first part went with the footage.
+                let cut = b - item.start;
+                if item.kind != Kind::Text {
+                    item.source_in += cut;
+                }
+                item.start = a;
+                item.duration -= cut;
+            } else if end > a {
+                // Started before: it loses what overlapped, keeping its own start.
+                item.duration -= end.min(b) - a;
+            }
+            item.fit_fades();
+        }
+        for curve in &mut self.curves {
+            if curve.0.iter().all(|p| p.0 < a) {
+                continue;
+            }
+            let level = curve.at(b as f64);
+            curve.0.retain(|p| p.0 < a || p.0 > b);
+            for point in &mut curve.0 {
+                if point.0 > b {
+                    point.0 -= amount;
+                }
+            }
+            curve.put(a, level);
+        }
+    }
+    /// A main-track clip at `start` now plays for `new` ticks instead of `old` (its speed
+    /// changed): what starts on it moves to the same point of its footage, and what comes
+    /// after it moves by the difference. Items keep their length where there is room, and
+    /// are shortened where they would now run into the next item or past `total`.
+    pub fn retime(&mut self, start: Tick, old: Tick, new: Tick, total: Tick) {
+        if old <= 0 || old == new {
+            return;
+        }
+        let end = start + old;
+        let map = |t: Tick| {
+            if t >= end {
+                t + new - old
+            } else if t > start {
+                start + ((t - start) as f64 * new as f64 / old as f64).round() as Tick
+            } else {
+                t
+            }
+        };
+        for item in &mut self.items {
+            item.start = map(item.start);
+        }
+        // No overlaps on a track, and nothing past the end.
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by_key(|&i| (self.items[i].kind as u8, self.items[i].start));
+        for (n, &i) in order.iter().enumerate() {
+            let next = order
+                .get(n + 1)
+                .map(|&j| &self.items[j])
+                .filter(|j| j.kind == self.items[i].kind)
+                .map_or(total, |j| j.start.min(total));
+            let item = &mut self.items[i];
+            item.duration = item.duration.min(next - item.start).max(1);
+            item.fit_fades();
+        }
+        for curve in &mut self.curves {
+            let points = std::mem::take(&mut curve.0);
+            for (t, v) in points {
+                curve.put(map(t), v);
+            }
+        }
+    }
     pub fn validate_item(&self, p: &Project, item: &Item) -> Result<(), String> {
         if item.start < 0
             || item.duration < 1

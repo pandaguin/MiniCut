@@ -5129,6 +5129,9 @@ impl MiniCut {
                                         current.transitions = saved.transitions;
                                     }
                                     self.project.clips[index] = original.clone();
+                                    // The other tracks move with each trim: start from where
+                                    // they were when the drag began.
+                                    self.project.tracks = before.tracks.clone();
                                     gesture.trim_delta =
                                         self.project.trim_edge(id, left, delta).unwrap_or(0);
                                     if self.project.clips[index] != previous {
@@ -8105,5 +8108,36 @@ mod timeline_tests {
         key(&ctx, &mut app, Key::Escape, none);
         assert_eq!(app.project, before);
         frame(&ctx, &mut app, vec![mouse(end, false, none)]);
+        // A title later on follows a trim by exactly the trimmed amount, however many frames
+        // the drag takes.
+        reset_view(&ctx, &mut app);
+        let id = app.project.alloc_id();
+        app.project.tracks.items.push(minicut::tracks::Item {
+            id,
+            kind: minicut::tracks::Kind::Text,
+            start: 100,
+            duration: 20,
+            source_in: 0,
+            media: None,
+            text: "Later".into(),
+            typography: Default::default(),
+            effects: Default::default(),
+        });
+        let before = app.project.clone();
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(origin), mouse(origin, true, none)],
+        );
+        for step in 1..=5 {
+            let p = origin + (end - origin) * (step as f32 / 5.0);
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(p)]);
+        }
+        frame(&ctx, &mut app, vec![mouse(end, false, none)]);
+        let grown = app.project.clips[0].duration - before.clips[0].duration;
+        assert!(grown > 0);
+        assert_eq!(app.project.tracks.items.last().unwrap().start, 100 + grown);
+        key(&ctx, &mut app, Key::Z, command);
+        assert_eq!(app.project, before);
     }
 }

@@ -563,13 +563,17 @@ impl Project {
             }
         }
         let id = self.alloc_id();
+        let duration = if image { IMAGE } else { length };
+        // Titles, top-track pictures, music and volume points after the cut move with it.
+        let cut: Tick = self.clips[..index].iter().map(|c| c.duration).sum();
+        self.tracks.shift_from(cut, duration);
         self.clips.insert(
             index,
             Clip {
                 id,
                 media_id: media,
                 source_in: 0,
-                duration: if image { IMAGE } else { length },
+                duration,
                 effects: Effects::default(),
                 transitions: Default::default(),
                 still: image,
@@ -655,6 +659,8 @@ impl Project {
         let id = self.alloc_id();
         // Still frames are format 9: older versions would play the source instead.
         self.version = self.version.max(9);
+        let cut: Tick = self.clips[..index].iter().map(|c| c.duration).sum();
+        self.tracks.shift_from(cut, STILL);
         self.clips.insert(
             index,
             Clip {
@@ -697,14 +703,22 @@ impl Project {
             .collect();
         let mut start = 0;
         let mut first = None;
+        let mut gaps = Vec::new();
         self.clips.retain(|clip| {
             let remove = ids.contains(&clip.id);
             if remove && first.is_none() {
                 first = Some(start);
             }
+            if remove {
+                gaps.push((start, start + clip.duration));
+            }
             start += clip.duration;
             !remove
         });
+        // The other tracks close up with the main track, latest gap first.
+        for &(a, b) in gaps.iter().rev() {
+            self.tracks.remove_span(a, b);
+        }
         for i in 0..self.clips.len() {
             let next = self.clips.get(i + 1).map(|c| c.id);
             if joins.get(&self.clips[i].id).copied() != next {
@@ -737,6 +751,7 @@ impl Project {
             delta.clamp(1 - clip.duration, longest - clip.duration)
         };
         let clip = &mut self.clips[index];
+        let old = clip.duration;
         if left {
             if !clip.still {
                 let moved = clip.source_ticks(applied);
@@ -745,6 +760,20 @@ impl Project {
             clip.duration -= applied;
         } else {
             clip.duration += applied;
+        }
+        // The other tracks follow the footage: trimming removes time, extending adds it, at
+        // the start of the clip for its left edge and at its end for the right.
+        let start: Tick = self.clips[..index].iter().map(|c| c.duration).sum();
+        let edge = if left {
+            start
+        } else {
+            start + old.min(old + applied)
+        };
+        let change = if left { -applied } else { applied };
+        if change > 0 {
+            self.tracks.shift_from(edge, change);
+        } else {
+            self.tracks.remove_span(edge, edge - change);
         }
         crate::transitions::reconcile(self);
         Some(applied)
@@ -776,9 +805,14 @@ impl Project {
         {
             duration -= 1;
         }
+        let old = self.clips[index].duration;
         let clip = &mut self.clips[index];
         clip.effects.speed = speed;
         clip.duration = duration;
+        // The other tracks keep to the footage: titles over the clip stay on the same moment.
+        let start: Tick = self.clips[..index].iter().map(|c| c.duration).sum();
+        let total = self.duration();
+        self.tracks.retime(start, old, duration, total);
         // Speed is format 15: older versions would play these clips at normal speed.
         self.version = self.version.max(15);
         crate::transitions::reconcile(self);
@@ -788,6 +822,7 @@ impl Project {
         let mut start = 0;
         for (i, clip) in self.clips.iter().enumerate() {
             if clip.id == id {
+                self.tracks.remove_span(start, start + clip.duration);
                 self.clips.remove(i);
                 if i > 0 {
                     self.clips[i - 1].transitions.crossfade = 0;
@@ -943,6 +978,120 @@ mod tests {
         });
         p.append(id);
         p
+    }
+    #[test]
+    fn other_tracks_move_with_inserts_and_deletes_on_the_main_track() {
+        use crate::tracks::{Item, Kind};
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let media = p.media[0].id;
+        // A title at 150, a picture from 50 to 130 and music from 210.
+        for (kind, start, duration) in [
+            (Kind::Text, 150, 30),
+            (Kind::Broll, 50, 80),
+            (Kind::Audio, 210, 60),
+        ] {
+            let id = p.alloc_id();
+            p.tracks.items.push(Item {
+                id,
+                kind,
+                start,
+                duration,
+                source_in: 0,
+                media: (kind != Kind::Text).then_some(media),
+                text: "Hi".into(),
+                typography: Default::default(),
+                effects: Default::default(),
+            });
+        }
+        p.tracks.curves[1].put(0, 0.0);
+        p.tracks.curves[1].put(250, -10.0);
+        let spans = |p: &Project| -> Vec<_> {
+            p.tracks
+                .items
+                .iter()
+                .map(|i| (i.start, i.duration, i.source_in))
+                .collect()
+        };
+        // 300 ticks inserted at the cut at 100: what starts there or later moves 300 on.
+        let original = p.clone();
+        p.insert_clip(media, 100).unwrap();
+        assert_eq!(spans(&p), [(450, 30, 0), (50, 80, 0), (510, 60, 0)]);
+        assert_eq!(p.tracks.curves[1].at(550.0), -10.0);
+        assert!((p.tracks.curves[1].at(100.0) - p.tracks.curves[1].at(400.0)).abs() < 1e-4);
+        assert!(p.validate().is_ok());
+        // Deleting it brings everything back, except that the picture, which was already
+        // playing across the cut, loses the part that overlapped the removed clip.
+        let id = p.clips[1].id;
+        p.delete_clips(&HashSet::from([id]));
+        assert_eq!(spans(&p), [(150, 30, 0), (50, 50, 0), (210, 60, 0)]);
+        assert_eq!(p.clips, original.clips);
+        assert_eq!(p.tracks.curves[1].at(250.0), -10.0);
+        assert!(p.validate().is_ok());
+        // Deleting 100..200: the title inside goes, the picture that ran into it is cut short
+        // and the music moves back 100.
+        let id = p.clips[1].id;
+        p.delete_clips(&HashSet::from([id]));
+        assert_eq!(spans(&p), [(50, 50, 0), (110, 60, 0)]);
+        assert!(p.validate().is_ok());
+        // Removing 0..60 trims the start of the picture that began inside it.
+        p.delete_range(0, 60);
+        assert_eq!(spans(&p), [(0, 40, 10), (50, 60, 0)]);
+        assert!(p.validate().is_ok());
+    }
+    #[test]
+    fn other_tracks_follow_trims_and_speed_changes() {
+        use crate::tracks::{Item, Kind};
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let media = p.media[0].id;
+        // A title over the middle clip at 150 and music from 220.
+        for (kind, start, duration) in [(Kind::Text, 150, 30), (Kind::Audio, 220, 60)] {
+            let id = p.alloc_id();
+            p.tracks.items.push(Item {
+                id,
+                kind,
+                start,
+                duration,
+                source_in: 0,
+                media: (kind != Kind::Text).then_some(media),
+                text: "Hi".into(),
+                typography: Default::default(),
+                effects: Default::default(),
+            });
+        }
+        let spans = |p: &Project| -> Vec<_> {
+            p.tracks
+                .items
+                .iter()
+                .map(|i| (i.start, i.duration))
+                .collect()
+        };
+        let (first, middle) = (p.clips[0].id, p.clips[1].id);
+        let original = p.clone();
+        // Trimming 20 off the end of the first clip pulls everything after it back 20.
+        assert_eq!(p.trim_edge(first, false, -20), Some(-20));
+        assert_eq!(spans(&p), [(130, 30), (200, 60)]);
+        // Extending it again pushes them back out.
+        assert_eq!(p.trim_edge(first, false, 20), Some(20));
+        assert_eq!(spans(&p), spans(&original));
+        // Trimming the middle clip's start by 60 removes 100..160: the title loses its first
+        // 10 ticks and the music moves back 60.
+        assert_eq!(p.trim_edge(middle, true, 60), Some(60));
+        assert_eq!(spans(&p), [(100, 20), (160, 60)]);
+        assert!(p.validate().is_ok());
+        // At 2× the middle clip lasts half as long: the title halfway into it stays halfway,
+        // and the music moves up by the time saved.
+        let mut p = original.clone();
+        assert!(p.set_speed(middle, 2.0));
+        assert_eq!(spans(&p), [(125, 30), (170, 60)]);
+        // At half speed the title is still halfway in and the music moves out.
+        let mut p = original.clone();
+        assert!(p.set_speed(middle, 0.5));
+        assert_eq!(spans(&p), [(200, 30), (320, 60)]);
+        assert!(p.validate().is_ok());
     }
     #[test]
     fn speed_rescales_a_clip_and_keeps_its_footage() {

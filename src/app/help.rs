@@ -56,7 +56,7 @@ pub(super) const SECTIONS: &[Section] = &[
     },
     Section {
         name: "Cut & trim",
-        intro: "Every deletion ripples: the clips after it move up to close the gap. Splits keep the clip's effects, and each part can then be adjusted on its own.",
+        intro: "Every deletion ripples: the clips after it move up to close the gap, and titles, top-track pictures, music and volume points after it move with them. Adding clips in the middle, trimming, or changing a clip's speed moves them all the same way. Splits keep the clip's effects, and each part can then be adjusted on its own.",
         keys: &[
             ("S", "Split at the playhead"),
             ("⌘ click", "Split where you click"),

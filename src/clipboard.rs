@@ -78,6 +78,13 @@ fn paste_clips(project: &mut Project, clips: &[Clip], at: Tick) -> Vec<u64> {
         index += 1;
     }
     let mut ids = Vec::new();
+    // What follows on the other tracks moves along with the clips after the paste.
+    let length: Tick = clips
+        .iter()
+        .filter(|c| project.media(c.media_id).is_some())
+        .map(|c| c.duration)
+        .sum();
+    project.tracks.shift_from(start, length);
     for clip in clips {
         // Its source may have been removed from the library since.
         if project.media(clip.media_id).is_none() {
@@ -137,9 +144,7 @@ fn paste_items(project: &mut Project, items: &[Item], at: Tick) -> Vec<u64> {
         copy.start = start;
         copy.duration = item.duration.min(next - start).max(1);
         // A shortened title keeps fades that fit.
-        let t = &mut copy.typography;
-        t.fade_out = t.fade_out.min(copy.duration);
-        t.fade_in = t.fade_in.min(copy.duration - t.fade_out);
+        copy.fit_fades();
         if project.tracks.validate_item(project, &copy).is_ok() {
             ids.push(copy.id);
             project.tracks.items.push(copy);
