@@ -282,13 +282,13 @@ impl MiniCut {
                         text_section(ui, "Alignment");
                         ui.horizontal(|ui| {
                             let width = (ui.available_width() - 20.0) / 3.0;
-                            for (label, alignment) in [
-                                ("Left", TextAlignment::Left),
-                                ("Center", TextAlignment::Center),
-                                ("Right", TextAlignment::Right),
+                            for (icon, label, alignment) in [
+                                ("AlignLeft", "Left", TextAlignment::Left),
+                                ("AlignCenter", "Center", TextAlignment::Center),
+                                ("AlignRight", "Right", TextAlignment::Right),
                             ] {
-                                if crate::controls::quiet_button(
-                                    ui, label, d.typography.alignment == alignment, width,
+                                if crate::controls::icon_button(
+                                    ui, icon, label, d.typography.alignment == alignment, width,
                                 ).clicked() {
                                     d.typography.alignment = alignment;
                                 }
@@ -298,13 +298,13 @@ impl MiniCut {
                         text_section(ui, "Position");
                         ui.horizontal(|ui| {
                             let width = (ui.available_width() - 20.0) / 3.0;
-                            for (label, pos) in [
-                                ("Top", [0.5, 0.18]),
-                                ("Center", [0.5, 0.5]),
-                                ("Bottom", [0.5, 0.82]),
+                            for (icon, label, pos) in [
+                                ("PlaceTop", "Top", [0.5, 0.18]),
+                                ("PlaceMiddle", "Center", [0.5, 0.5]),
+                                ("PlaceBottom", "Bottom", [0.5, 0.82]),
                             ] {
-                                if crate::controls::quiet_button(
-                                    ui, label, d.typography.position == pos, width,
+                                if crate::controls::icon_button(
+                                    ui, icon, label, d.typography.position == pos, width,
                                 ).clicked() {
                                     d.typography.position = pos;
                                 }

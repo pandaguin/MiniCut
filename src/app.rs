@@ -147,6 +147,9 @@ struct Gesture {
     edge: Option<(u64, bool)>,
     dragged: bool,
     trim_delta: Tick,
+    /// Started on a selected clip: dragging moves the selected clips, and this is the cut
+    /// they would go to.
+    moving: Option<Tick>,
 }
 
 struct Slide {
@@ -5147,6 +5150,19 @@ impl MiniCut {
                     };
                     ctx.request_repaint();
                     self.gesture_selection = self.selection.clone();
+                    // A plain press on a clip that is already selected picks the selection up.
+                    let pressed_clip = track
+                        .contains(origin)
+                        .then(|| {
+                            let tick = (anchor + ((origin.x - center) / self.zoom * 30.0) as f64)
+                                .floor() as Tick;
+                            self.project.at(tick).map(|(i, _)| self.project.clips[i].id)
+                        })
+                        .flatten();
+                    let moving = (edge.is_none()
+                        && !mods.any()
+                        && pressed_clip.is_some_and(|id| self.selection.ids.contains(&id)))
+                    .then_some(-1);
                     self.gesture = Some(Gesture {
                         origin,
                         anchor,
@@ -5156,6 +5172,7 @@ impl MiniCut {
                         edge,
                         dragged: false,
                         trim_delta: 0,
+                        moving,
                     });
                     self.slide = None;
                     if let Some((id, _)) = edge {
@@ -5199,6 +5216,55 @@ impl MiniCut {
                                     }
                                 }
                             }
+                        } else if gesture.moving.is_some() {
+                            // The nearest cut, marked with a line, and the clips following the
+                            // pointer as a faint block.
+                            let tick =
+                                gesture.anchor + ((pos.x - center) / self.zoom * 30.0) as f64;
+                            let mut best = 0;
+                            let mut cut = 0;
+                            for c in std::iter::once(0)
+                                .chain(self.project.clips.iter().map(|c| c.duration))
+                            {
+                                cut += c;
+                                if (cut as f64 - tick).abs() < (best as f64 - tick).abs() {
+                                    best = cut;
+                                }
+                            }
+                            gesture.moving = Some(best);
+                            let x =
+                                center + (best as f64 - gesture.anchor) as f32 / 30.0 * self.zoom;
+                            painter.line_segment(
+                                [
+                                    Pos2::new(x, track.top() - 2.0),
+                                    Pos2::new(x, track.bottom() + 2.0),
+                                ],
+                                Stroke::new(2.5_f32, accent()),
+                            );
+                            let length: Tick = self
+                                .project
+                                .clips
+                                .iter()
+                                .filter(|c| self.selection.ids.contains(&c.id))
+                                .map(|c| c.duration)
+                                .sum();
+                            let width = (length as f32 / 30.0 * self.zoom).clamp(24.0, 320.0);
+                            let block = Rect::from_min_size(
+                                Pos2::new(pos.x - width / 2.0, video_track.top() + 4.0),
+                                Vec2::new(width, video_track.height() - 8.0),
+                            );
+                            painter.rect_filled(
+                                block,
+                                4,
+                                theme::c(Color32::from_rgba_unmultiplied(190, 215, 179, 60)),
+                            );
+                            painter.rect_stroke(
+                                block,
+                                4,
+                                Stroke::new(1.0_f32, accent()),
+                                StrokeKind::Inside,
+                            );
+                            ctx.request_repaint();
                         } else {
                             let selection = Rect::from_two_pos(gesture.origin, pos).expand(0.5);
                             painter.rect_filled(
@@ -5280,6 +5346,22 @@ impl MiniCut {
                                     to: self.playhead as f64,
                                     started: Instant::now(),
                                 });
+                            }
+                        } else if let Some(to) =
+                            gesture.moving.filter(|t| gesture.dragged && *t >= 0)
+                        {
+                            let before = self.project.clone();
+                            if self.project.move_clips(&self.selection.ids, to) {
+                                // The playhead follows the first moved clip.
+                                let mut start = 0;
+                                for c in &self.project.clips {
+                                    if self.selection.ids.contains(&c.id) {
+                                        break;
+                                    }
+                                    start += c.duration;
+                                }
+                                self.playhead = start;
+                                self.changed(before);
                             }
                         } else if gesture.dragged {
                             if (gesture.command || gesture.option)
@@ -6393,6 +6475,64 @@ mod timeline_tests {
         app.playing = false;
         scroll(&mut app);
         assert!(app.scrub_resume.is_none());
+    }
+    #[test]
+    fn dragging_a_selected_clip_rearranges_the_timeline() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        reset_view(&ctx, &mut app);
+        let (track, video) = ctx.data(|d| {
+            d.get_temp::<(Rect, Rect)>(egui::Id::new("test-track"))
+                .unwrap()
+        });
+        let zoom = app.zoom;
+        let y = video.center().y;
+        let at = |t: f32| Pos2::new(track.center().x + t / 30. * zoom, y);
+        let ids: Vec<u64> = app.project.clips.iter().map(|c| c.id).collect();
+        let before = app.project.clone();
+        let none = egui::Modifiers::default();
+        // Unselected, a drag from the first clip draws a selection box as before.
+        app.selection.set(None);
+        drag(&ctx, &mut app, at(30.), at(100.), none);
+        assert_eq!(app.project, before);
+        assert!(app.selection.ids.contains(&ids[1]));
+        // Selected, it picks the clip up: dropped near the end (150), it goes last.
+        reset_view(&ctx, &mut app);
+        app.selection.set(Some(ids[0]));
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(at(30.)),
+                mouse(at(30.), true, none),
+            ],
+        );
+        for step in 1..=6 {
+            let x = 30. + (140. - 30.) * step as f32 / 6.;
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at(x))]);
+        }
+        frame(&ctx, &mut app, vec![mouse(at(140.), false, none)]);
+        let order: Vec<u64> = app.project.clips.iter().map(|c| c.id).collect();
+        assert_eq!(order, [ids[1], ids[2], ids[0]]);
+        assert_eq!(app.project.duration(), before.duration());
+        assert_eq!(app.selection.ids, HashSet::from([ids[0]]));
+        assert_eq!(app.playhead, 90);
+        // One undo step puts it back.
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project, before);
+        // A plain click on a selected clip still just seeks there.
+        reset_view(&ctx, &mut app);
+        app.selection.set(Some(ids[0]));
+        frame(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(at(20.)),
+                mouse(at(20.), true, none),
+            ],
+        );
+        frame(&ctx, &mut app, vec![mouse(at(20.), false, none)]);
+        assert_eq!(app.project, before);
     }
     #[test]
     fn arrow_keys_step_frames_and_jump_between_segments() {

@@ -67,6 +67,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("⌥ drag", "Remove the boxed time across all clips"),
             ("Delete", "Remove the selected clips and close the gaps"),
             ("Drag a bottom corner", "Trim, or drag outward to restore footage"),
+            ("Drag a selected clip", "Move it, and any other selected clips, to another cut"),
             ("F", "Hold the frame at the playhead for 1.5 s"),
             ("⌘C / ⌘X / ⌘V", "Copy, cut and paste the selected clips at the playhead"),
             ("Escape", "Cancel a trim while dragging"),

@@ -695,6 +695,45 @@ impl Project {
         let end = start + self.clips[index].duration;
         self.delete_range(time, end).then_some(time)
     }
+    /// Moves the clips in `ids`, keeping their order, to the cut at `at` (a time on the
+    /// timeline as it is now). Returns whether the order changed. Crossfades survive only
+    /// between clips that are still next to each other; the other tracks stay where they are.
+    pub fn move_clips(&mut self, ids: &HashSet<u64>, at: Tick) -> bool {
+        let order: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let joins: HashSet<(u64, u64)> = order.windows(2).map(|p| (p[0], p[1])).collect();
+        // The clips before the cut.
+        let mut index = 0;
+        let mut start = 0;
+        while index < self.clips.len() && start < at {
+            start += self.clips[index].duration;
+            index += 1;
+        }
+        let ahead = self.clips[..index]
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .count();
+        let (moved, mut rest): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips)
+            .into_iter()
+            .partition(|c| ids.contains(&c.id));
+        if moved.is_empty() {
+            self.clips = rest;
+            return false;
+        }
+        let place = index - ahead;
+        rest.splice(place..place, moved);
+        self.clips = rest;
+        if self.clips.iter().map(|c| c.id).eq(order.iter().copied()) {
+            return false;
+        }
+        for i in 0..self.clips.len() {
+            let next = self.clips.get(i + 1).map(|c| c.id);
+            if next.is_none_or(|n| !joins.contains(&(self.clips[i].id, n))) {
+                self.clips[i].transitions.crossfade = 0;
+            }
+        }
+        crate::transitions::reconcile(self);
+        true
+    }
     pub fn delete_clips(&mut self, ids: &HashSet<u64>) -> Option<Tick> {
         let joins: std::collections::HashMap<_, _> = self
             .clips
@@ -1091,6 +1130,30 @@ mod tests {
         let mut p = original.clone();
         assert!(p.set_speed(middle, 0.5));
         assert_eq!(spans(&p), [(200, 30), (320, 60)]);
+        assert!(p.validate().is_ok());
+    }
+    #[test]
+    fn clips_move_to_a_cut_keeping_their_order() {
+        let mut p = project();
+        p.split(100);
+        p.split(200);
+        let ids: Vec<u64> = p.clips.iter().map(|c| c.id).collect();
+        let order = |p: &Project| p.clips.iter().map(|c| c.id).collect::<Vec<_>>();
+        p.clips[0].transitions.crossfade = 10;
+        // The first clip to the end.
+        assert!(p.move_clips(&HashSet::from([ids[0]]), 300));
+        assert_eq!(order(&p), [ids[1], ids[2], ids[0]]);
+        // Its crossfade went with its old neighbour.
+        assert_eq!(p.clips[2].transitions.crossfade, 0);
+        // Back to the start.
+        assert!(p.move_clips(&HashSet::from([ids[0]]), 0));
+        assert_eq!(order(&p), ids);
+        // Two clips together keep their order; onto their own place nothing changes.
+        assert!(p.move_clips(&HashSet::from([ids[0], ids[2]]), 100));
+        assert_eq!(order(&p), [ids[0], ids[2], ids[1]]);
+        assert!(!p.move_clips(&HashSet::from([ids[0], ids[2]]), 100));
+        assert!(!p.move_clips(&HashSet::from([ids[0]]), 0));
+        assert_eq!(p.duration(), 300);
         assert!(p.validate().is_ok());
     }
     #[test]

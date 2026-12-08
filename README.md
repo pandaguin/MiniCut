@@ -185,6 +185,7 @@ Every deletion ripples: the clips after it move up to close the gap, and titles,
 | ⌥ drag | Remove the boxed time across all clips |
 | Delete | Remove the selected clips and close the gaps |
 | Drag a bottom corner | Trim, or drag outward to restore footage |
+| Drag a selected clip | Move it, and any other selected clips, to another cut |
 | F | Hold the frame at the playhead for 1.5 s |
 | ⌘C / ⌘X / ⌘V | Copy, cut and paste the selected clips, or a selected text, top or music item, at the playhead |
 | Escape | Cancel a trim while dragging |

@@ -1116,6 +1116,39 @@ pub fn paint_icon(p: &egui::Painter, rect: Rect, kind: &str) {
                 p.line_segment([at(x * 3.5, y * 2.6), at(x * 6.0, y * 4.2)], thin);
             }
         }
+        "AlignLeft" | "AlignCenter" | "AlignRight" => {
+            // Lines of text of different lengths, lined up on one side or centred.
+            let side = match kind {
+                "AlignLeft" => 0.0,
+                "AlignCenter" => 0.5,
+                _ => 1.0,
+            };
+            let stroke = Stroke::new(1.6_f32, ink);
+            for (k, length) in [15.0, 9.0, 13.0, 7.0].into_iter().enumerate() {
+                let y = -6.0 + k as f32 * 4.0;
+                let left = -7.5 + (15.0 - length) * side;
+                p.line_segment([at(left, y), at(left + length, y)], stroke);
+            }
+        }
+        "PlaceTop" | "PlaceMiddle" | "PlaceBottom" => {
+            // A frame with a line of text near its top, in its middle or near its bottom.
+            p.rect_stroke(
+                Rect::from_min_max(at(-8.0, -6.5), at(8.0, 6.5)),
+                1,
+                Stroke::new(1.0_f32, ink),
+                StrokeKind::Middle,
+            );
+            let y = match kind {
+                "PlaceTop" => -3.5,
+                "PlaceMiddle" => 0.0,
+                _ => 3.5,
+            };
+            p.rect_filled(
+                Rect::from_min_max(at(-4.5, y - 1.1), at(4.5, y + 1.1)),
+                0,
+                ink,
+            );
+        }
         _ => ring(dim),
     }
 }
