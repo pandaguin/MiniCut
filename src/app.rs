@@ -135,6 +135,8 @@ struct ExportWindow {
     offline: Vec<String>,
 }
 /// How long the trackpad must be still before a scrub that paused playback resumes it.
+/// How far back Play goes when the playhead is at the end: the last 3 seconds.
+const END_REPLAY: Tick = 90;
 const SCRUB_QUIET_MS: u64 = 250;
 
 #[derive(Clone, Copy)]
@@ -335,6 +337,8 @@ impl MiniCut {
             }
         };
         let selection = ClipSelection::single(project.clips.first().map(|c| c.id));
+        // The playhead opens where it was when the session was last saved.
+        let playhead = project.playhead.clamp(0, project.duration());
         let playback = Playback::new();
         if message.is_none() {
             message = playback.audio_error.clone();
@@ -367,7 +371,7 @@ impl MiniCut {
             selection,
             trim_before: None,
             gesture_selection: ClipSelection::default(),
-            playhead: 0,
+            playhead,
             playing: false,
             scrub_resume: None,
             clipboard: None,
@@ -509,8 +513,10 @@ impl MiniCut {
         }
         self.playing = !self.playing || self.scrub_resume.is_some();
         self.scrub_resume = None;
+        // At the end, play goes back a little and plays the last few seconds, instead of
+        // starting over from the beginning.
         if self.playing && self.playhead >= self.project.duration() {
-            self.playhead = 0;
+            self.playhead = (self.project.duration() - END_REPLAY).max(0);
         }
         self.request_preview(Duration::ZERO);
     }
@@ -1427,15 +1433,20 @@ impl MiniCut {
         self.project = candidate;
         self.changed(before);
     }
+    /// The project as it is saved: with the playhead where it is now.
+    fn to_save(&self) -> Project {
+        Project {
+            playhead: self.playhead,
+            ..self.project.clone()
+        }
+    }
     /// Writes the session to its project file and to the autosave.
     fn write_session(&self) -> Result<(), String> {
+        let project = self.to_save();
         if let Some(path) = &self.project_path {
-            media::save_project(&self.project, path)?;
+            media::save_project(&project, path)?;
         }
-        media::save_project(
-            &self.project,
-            &media::support_dir().join("Autosave.minicut"),
-        )
+        media::save_project(&project, &media::support_dir().join("Autosave.minicut"))
     }
     /// The project's file, remembered for the next launch.
     fn set_path(&mut self, path: Option<PathBuf>) {
@@ -1457,7 +1468,7 @@ impl MiniCut {
         }
     }
     fn save_to(&mut self, path: PathBuf) {
-        match media::save_project(&self.project, &path) {
+        match media::save_project(&self.to_save(), &path) {
             Ok(()) => {
                 remember(&path);
                 // Saved somewhere of the user's choosing: MiniCut's own copy is no longer needed.
@@ -1490,7 +1501,7 @@ impl MiniCut {
                 }
                 // Preserve the previous session as a recovery file before replacing it.
                 if let Err(e) = media::save_project(
-                    &self.project,
+                    &self.to_save(),
                     &media::support_dir().join("Previous.minicut"),
                 ) {
                     self.message = Some(e);
@@ -1511,7 +1522,8 @@ impl MiniCut {
                 self.selection.set(self.project.clips.first().map(|c| c.id));
                 self.thumbnails.clear();
                 self.dirty_at = Some(Instant::now());
-                self.seek(0, Duration::ZERO);
+                // Back where the playhead was when it was last saved.
+                self.seek(self.project.playhead, Duration::ZERO);
             }
             Err(e) => self.message = Some(e),
         }
@@ -1525,7 +1537,7 @@ impl MiniCut {
             return;
         }
         if let Err(e) = media::save_project(
-            &self.project,
+            &self.to_save(),
             &media::support_dir().join("Previous.minicut"),
         ) {
             self.message = Some(e);
@@ -4857,7 +4869,11 @@ impl MiniCut {
         }
     }
     fn timeline(&mut self, ctx: &egui::Context) {
-        if let Some(slide) = &self.slide {
+        if let Some(slide) = &mut self.slide {
+            // While playing, the view slides to the moving playhead, not where it was clicked.
+            if self.playing {
+                slide.to = self.playhead as f64;
+            }
             let (position, done) = slide.sample(slide.started.elapsed());
             self.view_tick = position;
             if done {
@@ -5411,6 +5427,8 @@ impl MiniCut {
                             } else {
                                 self.selection.set(clicked);
                             }
+                            // A click while playing jumps there and keeps playing.
+                            let resume = self.playing;
                             self.seek(time, Duration::ZERO);
                             if track.contains(pos) {
                                 if gesture.option {
@@ -5429,6 +5447,10 @@ impl MiniCut {
                                 to: self.playhead as f64,
                                 started: Instant::now(),
                             });
+                            if resume && self.playhead < self.project.duration() {
+                                self.playing = true;
+                                self.request_preview(Duration::ZERO);
+                            }
                         }
                     }
                 }
@@ -6448,6 +6470,71 @@ mod timeline_tests {
         assert_eq!(app.layers.selected, Some(copy.id));
         // The Text panel edits the copy, not the original it came from.
         assert_eq!(app.layers.text_selected, Some(copy.id));
+    }
+    #[test]
+    fn the_playhead_is_saved_and_playing_at_the_end_stays_there() {
+        let mut app = app();
+        app.playhead = 70;
+        // Saved with the project; moving the playhead is not an edit.
+        let saved = app.to_save();
+        assert_eq!(saved.playhead, 70);
+        assert_eq!(app.project.playhead, 0);
+        let file =
+            std::env::temp_dir().join(format!("minicut-playhead-{}.minicut", std::process::id()));
+        media::save_project(&saved, &file).unwrap();
+        let loaded = media::load_project(&file).unwrap();
+        let _ = fs::remove_file(&file);
+        assert_eq!(loaded.playhead, 70);
+        // A project saved at the start does not write it at all.
+        let text = serde_json::to_string(&app.project).unwrap();
+        assert!(!text.contains("playhead"));
+        // Play at the very end plays the last three seconds.
+        let end = app.project.duration();
+        app.playhead = end;
+        app.toggle_play();
+        assert!(app.playing);
+        assert_eq!(app.playhead, end - END_REPLAY);
+        app.playing = false;
+        // Anywhere before it, play starts from there.
+        app.playhead = 30;
+        app.toggle_play();
+        assert!(app.playing);
+        assert_eq!(app.playhead, 30);
+    }
+    #[test]
+    fn clicking_the_timeline_while_playing_keeps_playing() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        reset_view(&ctx, &mut app);
+        let (track, _) = ctx.data(|d| {
+            d.get_temp::<(Rect, Rect)>(egui::Id::new("test-track"))
+                .unwrap()
+        });
+        let click = |app: &mut MiniCut, at: Pos2| {
+            let none = egui::Modifiers::default();
+            frame(
+                &ctx,
+                app,
+                vec![egui::Event::PointerMoved(at), mouse(at, true, none)],
+            );
+            frame(&ctx, app, vec![mouse(at, false, none)]);
+        };
+        app.playhead = 60;
+        app.playing = true;
+        click(&mut app, track.center() + Vec2::new(30.0, 0.0));
+        assert!(app.playing);
+        assert!(app.playhead > 60);
+        // The view slides to the playhead as it moves on.
+        app.playhead += 5;
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.slide.as_ref().map(|s| s.to), Some(app.playhead as f64));
+        // Paused, a click only moves the playhead.
+        app.slide = None;
+        app.playing = false;
+        let at = app.playhead;
+        click(&mut app, track.center() - Vec2::new(30.0, 0.0));
+        assert!(!app.playing);
+        assert!(app.playhead < at);
     }
     #[test]
     fn trackpad_scrubbing_pauses_and_playing_resumes_after() {

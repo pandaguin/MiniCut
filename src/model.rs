@@ -348,6 +348,13 @@ pub struct Project {
     /// keeps the first clip's own shape.
     #[serde(default, skip_serializing_if = "keeps_source_shape")]
     pub aspect: crate::transform::Aspect,
+    /// Where the playhead was when the project was saved, so it opens there again. Only
+    /// written and read with the file: edits and undo leave it alone.
+    #[serde(default, skip_serializing_if = "is_start")]
+    pub playhead: Tick,
+}
+fn is_start(t: &Tick) -> bool {
+    *t == 0
 }
 /// Rounded to an even number of pixels, at least 2.
 fn even(v: f32) -> u32 {
@@ -368,6 +375,7 @@ impl Default for Project {
             next_id: 1,
             looks: vec![],
             aspect: Default::default(),
+            playhead: 0,
         }
     }
 }

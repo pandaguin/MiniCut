@@ -36,7 +36,7 @@ pub(super) const SECTIONS: &[Section] = &[
         name: "Playback",
         intro: "The playhead stays in the middle of the timeline and the footage moves beneath it. The buttons under the preview step, jump and play.",
         keys: &[
-            ("Space", "Play / pause"),
+            ("Space", "Play / pause (at the very end, it plays the last 3 seconds; Home goes to the start)"),
             ("Click the preview", "Play / pause"),
             ("← / →", "One frame; hold the key to keep going"),
             ("⌘← / ⌘→", "Ten frames"),
@@ -45,7 +45,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("↓", "Start of the next segment"),
             ("⌘↑ / ⌘↓", "Start / end of the timeline"),
             ("Home / End", "Start / end of the timeline"),
-            ("Click the timeline", "Seek there"),
+            ("Click the timeline", "Seek there; if it was playing, it keeps playing from there"),
             ("Scroll the timeline", "Move it beneath the playhead, from the main track or any lane above or below it; playing pauses while you scroll and carries on when you stop"),
             ("Escape", "Stop playback"),
         ],

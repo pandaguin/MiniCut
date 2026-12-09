@@ -107,7 +107,7 @@ Export (⌘E) to **MP4** (H.264, ready for YouTube), **MP3** or **WAV**: the who
 
 ### Projects and settings
 
-- **Home** shows all your projects with a thumbnail. Every project has its own file and saves automatically; the **⋯** menu on each card renames, duplicates or deletes it.
+- **Home** shows all your projects with a thumbnail. Every project has its own file and saves automatically, along with where the playhead is, so it opens where you left off; the **⋯** menu on each card renames, duplicates or deletes it.
 - **Settings** (⌘,) switches between **light, dark or system** appearance and lets you pick an **accent color** from eight presets or any hex code. The default is Lavender, the light purple of the app icon.
 
 ![Home with project cards](docs/screenshots/home.jpg)
@@ -152,7 +152,7 @@ The playhead stays in the middle of the timeline and the footage moves beneath i
 
 | Keys | What it does |
 |---|---|
-| Space | Play / pause |
+| Space | Play / pause (at the very end, it plays the last 3 seconds; Home goes to the start) |
 | Click the preview | Play / pause |
 | ← / → | One frame; hold the key to keep going |
 | ⌘← / ⌘→ | Ten frames |
@@ -161,7 +161,7 @@ The playhead stays in the middle of the timeline and the footage moves beneath i
 | ↓ | Start of the next segment |
 | ⌘↑ / ⌘↓ | Start / end of the timeline |
 | Home / End | Start / end of the timeline |
-| Click the timeline | Seek there |
+| Click the timeline | Seek there; if it was playing, it keeps playing from there |
 | Scroll the timeline | Move it beneath the playhead, from the main track or any lane above or below it; playing pauses while you scroll and carries on when you stop |
 | Escape | Stop playback |
 

@@ -99,8 +99,8 @@ Images are still pictures of any length: on the main track an image becomes a 2-
 
 | Input | Action |
 |---|---|
-| Space | Play / pause |
-| Click on the timeline | Seek with a smooth slide toward the centered playhead |
+| Space | Play / pause (at the very end, it plays the last 3 seconds; Home goes to the start) |
+| Click on the timeline | Seek with a smooth slide toward the centered playhead; playback carries on from there if it was playing |
 | Drag over the timeline | Select every segment touched by the selection box |
 | Shift-click a segment | Add or remove it from the selection |
 | Command-A | Select all segments |
@@ -278,7 +278,7 @@ Proxies are reused based on the original file’s path, size and modification ti
 
 ## Project files
 
-`.minicut` files contain source/proxy paths, clip intervals, effects and any imported LUT tables, not the media itself. Saving a project does not copy or bundle its video files. Autosave writes atomically after edits to the project's own file and to `~/Library/Application Support/MiniCut/Autosave.minicut`; the app reopens the last project on startup (its file is recorded in `Current.json`). New/open also retains the preceding session as `Previous.minicut`. Save as moves a project from MiniCut's Projects folder to the file you choose. Undo is bounded to 100 snapshots and is session-only.
+`.minicut` files contain source/proxy paths, clip intervals, effects and any imported LUT tables, not the media itself. Saving a project does not copy or bundle its video files. Autosave writes atomically after edits to the project's own file and to `~/Library/Application Support/MiniCut/Autosave.minicut`; the app reopens the last project on startup (its file is recorded in `Current.json`). New/open also retains the preceding session as `Previous.minicut`. Save as moves a project from MiniCut's Projects folder to the file you choose. The playhead is saved with the project (`playhead`, written only when it is not at the start) whenever the session is written, including on quit and before opening another project, and the project opens there again; moving it is not an edit, so it is not part of undo. Play with the playhead at the very end plays the last 3 seconds (`END_REPLAY`) instead of starting over. Undo is bounded to 100 snapshots and is session-only.
 
 ## Current boundaries
 
