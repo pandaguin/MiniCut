@@ -125,7 +125,9 @@ pub fn prepare_source(media: &Media, control: &JobControl) -> Result<PathBuf, St
                     "-ar",
                     "48000",
                     "-af",
-                    "aresample=48000:async=1:first_pts=0",
+                    // Even blocks: WavPack refuses a first block under 128 samples, which an
+                    // MP3 resampled to 48 kHz can start with. Regrouping keeps every sample.
+                    "aresample=48000:async=1:first_pts=0,asetnsamples=n=4800:p=0",
                     "-c:a",
                     "wavpack",
                     "-sample_fmt",

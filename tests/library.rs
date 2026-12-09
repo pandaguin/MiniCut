@@ -193,3 +193,83 @@ fn images_and_audio_import_and_play_on_any_track() {
     let quiet = level(&project);
     assert!(quiet < loud / 5.0, "{loud} -> {quiet}");
 }
+
+/// MP3s import, with or without cover art and at any rate: the lossless 48 kHz copy keeps
+/// all their sound. (WavPack used to refuse the short first block a resampled MP3 starts with.)
+#[test]
+fn mp3_files_import_with_their_whole_sound() {
+    media::check_tools().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".build/test-media/mp3");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    std::env::set_var("MINICUT_CACHE_DIR", root.join("cache"));
+    let art = root.join("art.jpg");
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=red:s=300x300",
+        "-frames:v",
+        "1",
+        art.to_str().unwrap(),
+    ]);
+    let covered = root.join("covered.mp3");
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=44100:duration=3",
+        "-i",
+        art.to_str().unwrap(),
+        "-map",
+        "0",
+        "-map",
+        "1",
+        "-c:a",
+        "libmp3lame",
+        "-c:v",
+        "copy",
+        "-disposition:v",
+        "attached_pic",
+        "-id3v2_version",
+        "3",
+        covered.to_str().unwrap(),
+    ]);
+    let mono = root.join("mono.mp3");
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=22050:duration=3",
+        "-ac",
+        "1",
+        mono.to_str().unwrap(),
+    ]);
+    let control = JobControl::default();
+    for path in [&covered, &mono] {
+        assert_eq!(media::kind_of(path), media::Kind::Audio);
+        let m = media::import_any(path, &control).unwrap();
+        assert!(m.audio_only());
+        let out = Command::new(media::tool("ffmpeg"))
+            .args(["-v", "error", "-i"])
+            .arg(minicut::voice::source_path(&m))
+            .args(["-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        let seconds = out.stdout.len() as f64 / (2.0 * 4.0 * 48000.0);
+        assert!(
+            (seconds - 3.0).abs() < 0.1,
+            "{} lasts {seconds} s",
+            path.display()
+        );
+    }
+}
