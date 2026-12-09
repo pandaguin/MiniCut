@@ -211,7 +211,7 @@ The Video and Audio panels change every selected clip at once. A dash marks a va
 **Tips**
 
 - ⇧ selects so that ⌘ stays free for splitting.
-- Apply to all at the bottom of a panel copies the current tab's settings to every clip in one undo step.
+- Apply to all (two ticks) at the bottom of a panel copies the current tab's settings to every clip in one undo step. Copy style (two sheets) and Paste style (a clipboard) beside it copy one clip's settings and paste the current tab's part onto the selected clips. Hover a symbol for what it does.
 
 ### Media
 

@@ -1196,6 +1196,135 @@ pub fn pencil(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([at(1.8, -4.3), at(4.3, -1.8)], stroke);
 }
 
+/// A footer symbol button the height of [`quiet_button`]: "reset" (a turning-back arrow),
+/// "copy", "paste", "bypass" (a line around a box) or "all" (two ticks). The explanation goes
+/// in the tooltip.
+pub fn symbol_button(ui: &mut egui::Ui, symbol: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(30.0, 27.0), Sense::click());
+    let enabled = ui.is_enabled();
+    let hot = enabled && response.hovered();
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        6,
+        if selected {
+            theme::c(Color32::from_rgb(43, 51, 43))
+        } else if hot {
+            theme::c(Color32::from_rgb(36, 41, 37))
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    p.rect_stroke(
+        rect,
+        6,
+        Stroke::new(
+            1.0_f32,
+            if selected || hot {
+                theme::c(Color32::from_rgb(104, 127, 96))
+            } else {
+                theme::c(Color32::from_rgb(61, 65, 64))
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let color = if !enabled {
+        muted().gamma_multiply(0.4)
+    } else if selected || hot {
+        accent()
+    } else {
+        muted()
+    };
+    draw_symbol(p, rect.center(), symbol, color);
+    response
+}
+fn draw_symbol(p: &egui::Painter, c: Pos2, symbol: &str, color: Color32) {
+    let stroke = Stroke::new(1.4_f32, color);
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let path = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::line(
+            points.iter().map(|&(x, y)| at(x, y)).collect(),
+            stroke,
+        ));
+    };
+    match symbol {
+        "reset" => {
+            // An arc turning back on itself, arrowhead at its start.
+            let r = 5.5;
+            let arc: Vec<Pos2> = (0..=20)
+                .map(|k| {
+                    let a = (-150.0 + k as f32 * 13.5_f32).to_radians();
+                    at(r * a.cos(), r * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(arc, stroke));
+            let a = (-150.0_f32).to_radians();
+            let tip = (r * a.cos(), r * a.sin());
+            path(&[(tip.0 - 0.5, tip.1 - 4.0), tip, (tip.0 + 3.8, tip.1 + 0.6)]);
+        }
+        "copy" => {
+            p.rect_stroke(
+                Rect::from_min_max(at(-2.5, -2.5), at(5.5, 6.0)),
+                1.5,
+                stroke,
+                StrokeKind::Middle,
+            );
+            path(&[
+                (-2.5, 3.0),
+                (-5.5, 3.0),
+                (-5.5, -6.0),
+                (2.5, -6.0),
+                (2.5, -2.5),
+            ]);
+        }
+        "paste" => {
+            // A clipboard: the board, its clip, and lines of the pasted sheet.
+            p.rect_stroke(
+                Rect::from_min_max(at(-5.5, -5.0), at(5.5, 7.0)),
+                1.5,
+                stroke,
+                StrokeKind::Middle,
+            );
+            p.rect_filled(
+                Rect::from_min_max(at(-2.5, -7.0), at(2.5, -4.0)),
+                1.0,
+                color,
+            );
+            path(&[(-3.0, -0.5), (3.0, -0.5)]);
+            path(&[(-3.0, 2.5), (3.0, 2.5)]);
+        }
+        "bypass" => {
+            // The sound jumps over the box (the processing) instead of going through it.
+            p.rect_stroke(
+                Rect::from_min_max(at(-2.5, 1.5), at(2.5, 6.5)),
+                1.0,
+                stroke,
+                StrokeKind::Middle,
+            );
+            let arc: Vec<Pos2> = (0..=16)
+                .map(|k| {
+                    let a = std::f32::consts::PI * (1.0 + k as f32 / 16.0);
+                    at(6.0 * a.cos(), 2.0 + 7.0 * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(arc, stroke));
+            path(&[(-9.5, 2.0), (-6.0, 2.0)]);
+            path(&[(6.0, 2.0), (9.5, 2.0)]);
+            path(&[(7.0, -1.0), (9.5, 2.0), (7.0, 5.0)]);
+        }
+        "all" => {
+            let bold = Stroke::new(1.7_f32, color);
+            for dx in [-4.0, 2.0] {
+                p.add(egui::Shape::line(
+                    vec![at(dx - 4.0, 0.0), at(dx - 1.0, 3.5), at(dx + 5.0, -4.0)],
+                    bold,
+                ));
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

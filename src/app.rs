@@ -154,6 +154,15 @@ struct Gesture {
     moving: Option<Tick>,
 }
 
+/// A clip's look and sound settings, held for pasting.
+#[derive(Clone)]
+struct StyleClip {
+    effects: Effects,
+    transitions: minicut::transitions::Transitions,
+    /// It was the last clip, so it had no crossfade of its own to give.
+    last: bool,
+}
+
 struct Slide {
     from: f64,
     to: f64,
@@ -246,6 +255,9 @@ pub struct MiniCut {
     audio_tab: AudioTab,
     /// Footer confirmation after Apply to all: when, and what it says.
     applied: Option<(Instant, String)>,
+    /// A clip's style copied with the footer's Copy button; Paste puts a tab's part of it on
+    /// the selected clips.
+    style_clip: Option<StyleClip>,
     export: Option<ExportWindow>,
     /// Settings chosen in the export window, waiting for the save panel.
     export_pending: Option<minicut::export::Settings>,
@@ -394,6 +406,7 @@ impl MiniCut {
             video_tab: VideoTab::Adjust,
             audio_tab: AudioTab::Adjust,
             applied: None,
+            style_clip: None,
             export: None,
             export_pending: None,
             export_settings: Default::default(),
@@ -4168,7 +4181,7 @@ impl MiniCut {
                 let in_tab=move |f:Field| if audio {audio_tab.contains(f)} else {video_tab.contains(f)};
                 let tab_name=if audio {match audio_tab {AudioTab::Adjust=>"Adjust",AudioTab::Dynamics=>"Dynamics",AudioTab::Fades=>"Fades",AudioTab::Equalizer=>"EQ"}} else {match video_tab {VideoTab::Adjust=>"Adjust",VideoTab::Styles=>"Styles",VideoTab::Color=>"Color",VideoTab::Transform=>"Transform",VideoTab::Stabilize=>"Stabilize",VideoTab::Transitions=>"Transitions"}};
                 let fades_tab=if audio {audio_tab==AudioTab::Fades} else {video_tab==VideoTab::Transitions};
-                let (mut reset,mut apply_all)=(false,false);
+                let (mut reset,mut apply_all,mut copy_style,mut paste_style)=(false,false,false,false);
                 // Title, then tabs, then the controls; Reset and Apply to all stay at the bottom.
                 ui.horizontal(|ui| {
                     theme::panel_title(ui, if audio {"Audio"} else {"Video"});
@@ -4606,34 +4619,48 @@ impl MiniCut {
                 ui.scope_builder(
                     egui::UiBuilder::new().max_rect(footer_rect).layout(Layout::left_to_right(Align::Center)),
                     |ui| {
-                        ui.spacing_mut().item_spacing.x=if audio && self.audio_tab==AudioTab::Dynamics {(footer_rect.width()-222.0)/2.0} else {8.0};
+                        ui.spacing_mut().item_spacing.x=4.0;
+                        let notice=self.applied.as_ref().filter(|(at,_)|at.elapsed()<Duration::from_millis(2500)).map(|(_,text)|text.clone());
+                        if notice.is_some() {ui.ctx().request_repaint_after(Duration::from_millis(200));}
                         ui.add_enabled_ui(index.is_some(),|ui| {
-                            let r=crate::controls::quiet_button(ui,"Reset",false,56.0);
+                            use crate::controls::symbol_button;
+                            let r=symbol_button(ui,"reset",false);
                             #[cfg(test)]
                             ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-reset"),r.rect));
                             reset=r.on_hover_text(format!("Reset {tab_name} on the selected clips")).clicked();
+                            let r=symbol_button(ui,"copy",false);
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-copy-style"),r.rect));
+                            copy_style=r.on_hover_text("Copy this clip’s style: all of its video and audio settings. Paste then puts one tab’s part on other clips.").clicked();
+                            let can_paste=self.style_clip.is_some();
+                            let r=ui.add_enabled_ui(can_paste,|ui|symbol_button(ui,"paste",false)).inner;
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-paste-style"),r.rect));
+                            paste_style=r.on_hover_text(format!("Paste the copied clip’s {tab_name} settings onto the selected clips. One undo step.")).on_disabled_hover_text("Copy a clip’s style first").clicked();
                             if audio && self.audio_tab==AudioTab::Dynamics {
                                 let bypass=self.playback.bypass.load(std::sync::atomic::Ordering::Relaxed);
-                                let r=crate::controls::quiet_button(ui,"Bypass",bypass,70.0);
+                                let r=symbol_button(ui,"bypass",bypass);
                                 #[cfg(test)]
                                 ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-bypass"),r.rect));
                                 if r.on_hover_text(if bypass {
                                     "Bypassed: hearing the sound without compressor, normalize and limiter. Click to hear processing again. Preview only."
                                 } else {
-                                    "Hear the sound without compressor, normalize and limiter, to compare. Switches instantly while playing. Preview only: export is not affected."
+                                    "Bypass: hear the sound without compressor, normalize and limiter, to compare. Switches instantly while playing. Preview only: export is not affected."
                                 }).clicked() {
                                     self.playback.bypass.store(!bypass,std::sync::atomic::Ordering::Relaxed);
                                 }
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center),|ui| {
-                                let applied=self.applied.as_ref().filter(|(at,_)|at.elapsed()<Duration::from_millis(2500));
-                                if applied.is_some() {ui.ctx().request_repaint_after(Duration::from_millis(200));}
                                 let others=view.clips.len()>1;
-                                let r=ui.add_enabled_ui(others,|ui|crate::controls::quiet_button(ui,if applied.is_some() {"Applied"} else {"Apply to all"},applied.is_some(),96.0)).inner;
+                                let applied=notice.as_ref().is_some_and(|t|t.starts_with("Applied"));
+                                let r=ui.add_enabled_ui(others,|ui|symbol_button(ui,"all",applied)).inner;
                                 #[cfg(test)]
                                 ui.ctx().data_mut(|d|d.insert_temp(egui::Id::new("test-apply-all"),r.rect));
-                                let tip=applied.map(|(_,text)|text.clone()).unwrap_or_else(||format!("Copy this clip’s {tab_name} settings to every clip{}. One undo step.",if audio {" with sound"} else {""}));
-                                apply_all=r.on_hover_text(tip).clicked();
+                                apply_all=r.on_hover_text(format!("Apply to all: copy this clip’s {tab_name} settings to every clip{}. One undo step.",if audio {" with sound"} else {""})).clicked();
+                                // What the last click did, in the room between the buttons.
+                                if let Some(text)=notice {
+                                    ui.add(egui::Label::new(egui::RichText::new(&text).size(10.0).color(accent())).truncate()).on_hover_text(&text);
+                                }
                             });
                         });
                     },
@@ -4661,6 +4688,28 @@ impl MiniCut {
                             changed|=minicut::transitions::apply(&mut self.project,&everyone,*kind,reference.transitions.get(*kind));
                         }
                         self.applied=Some((Instant::now(),format!("Applied to {} clips",everyone.len())));
+                    }
+                }
+                if copy_style {
+                    if let Some(i)=index {
+                        let clip=&view.clips[i];
+                        self.style_clip=Some(StyleClip {effects:clip.effects.clone(),transitions:clip.transitions,last:i+1==view.clips.len()});
+                        self.applied=Some((Instant::now(),"Copied".into()));
+                    }
+                }
+                if paste_style {
+                    if let Some(style)=self.style_clip.clone() {
+                        // The selected clips (silent ones are skipped for sound), or the item.
+                        let targets:HashSet<u64>=ids.iter().copied().filter(|id|!audio || view.clips.iter().find(|c|c.id==*id).is_none_or(|c|view.media(c.media_id).is_some_and(|m|m.has_audio))).collect();
+                        let fields:HashSet<Field>=Field::all().into_iter().filter(|f|in_tab(*f)).collect();
+                        changed|=adjustments::apply(&mut self.project,&targets,&style.effects,&fields);
+                        use minicut::transitions::Kind;
+                        let kinds:&[Kind]=if !fades_tab {&[]} else if audio {&[Kind::AudioFadeIn,Kind::AudioFadeOut]} else {&[Kind::FadeIn,Kind::FadeOut,Kind::Crossfade]};
+                        for kind in kinds {
+                            if *kind==Kind::Crossfade && style.last {continue;}
+                            changed|=minicut::transitions::apply(&mut self.project,&targets,*kind,style.transitions.get(*kind));
+                        }
+                        self.applied=Some((Instant::now(),format!("Pasted to {} clip{}",targets.len(),if targets.len()==1 {""} else {"s"})));
                     }
                 }
                 if reset_transitions {changed|=minicut::transitions::reset(&mut self.project,&ids,audio);}
@@ -6308,6 +6357,7 @@ mod timeline_tests {
             video_tab: VideoTab::Adjust,
             audio_tab: AudioTab::Adjust,
             applied: None,
+            style_clip: None,
             export: None,
             export_pending: None,
             export_settings: Default::default(),
@@ -7222,6 +7272,91 @@ mod timeline_tests {
             .center();
         double(&mut app, icon);
         assert_eq!(app.project.clips[1].effects.brightness, 0.0, "icon");
+    }
+    #[test]
+    fn copied_style_pastes_one_tab_at_a_time_onto_the_selection() {
+        use minicut::transitions::Kind;
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.project.media[0].has_audio = true;
+        let reference = app.project.clips[1].id;
+        {
+            let clip = &mut app.project.clips[1];
+            clip.effects.brightness = 0.3;
+            clip.effects.volume_db = -5.0;
+            clip.effects.grading.wheels[0].saturation = 0.4;
+        }
+        minicut::transitions::apply(
+            &mut app.project,
+            &HashSet::from([reference]),
+            Kind::Crossfade,
+            10,
+        );
+        let draw = |app: &mut MiniCut, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 850.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.inspector(ctx),
+            );
+        };
+        let none = egui::Modifiers::default();
+        let click = |app: &mut MiniCut, id: &str| {
+            draw(app, vec![]);
+            let pos = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new(id)).unwrap())
+                .center();
+            draw(
+                app,
+                vec![egui::Event::PointerMoved(pos), mouse(pos, true, none)],
+            );
+            draw(app, vec![mouse(pos, false, none)]);
+        };
+        app.inspector_tab = Some(false);
+        // Nothing copied yet: Paste does nothing.
+        let (first, last) = (app.project.clips[0].id, app.project.clips[2].id);
+        app.selection.set(Some(first));
+        let before = app.project.clone();
+        click(&mut app, "test-paste-style");
+        assert_eq!(app.project, before);
+        app.selection.set(Some(reference));
+        click(&mut app, "test-copy-style");
+        assert_eq!(app.project, before);
+        // Video → Adjust onto two other clips: picture adjustments only, one undo step.
+        app.selection.set(Some(first));
+        app.selection.toggle(last);
+        click(&mut app, "test-paste-style");
+        for i in [0, 2] {
+            let c = &app.project.clips[i];
+            assert_eq!(c.effects.brightness, 0.3);
+            assert_eq!(c.effects.grading.wheels[0].saturation, 0.0);
+            assert_eq!(c.effects.volume_db, before.clips[i].effects.volume_db);
+        }
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        // The same copy pastes another tab: Color, then the sound in Audio → Adjust.
+        app.video_tab = VideoTab::Color;
+        click(&mut app, "test-paste-style");
+        assert_eq!(
+            app.project.clips[0].effects.grading.wheels[0].saturation,
+            0.4
+        );
+        assert_eq!(
+            app.project.clips[0].effects.brightness,
+            before.clips[0].effects.brightness
+        );
+        app.inspector_tab = Some(true);
+        click(&mut app, "test-paste-style");
+        assert_eq!(app.project.clips[2].effects.volume_db, -5.0);
+        // Transitions: the crossfade, on clips that have a next clip.
+        app.inspector_tab = Some(false);
+        app.video_tab = VideoTab::Transitions;
+        click(&mut app, "test-paste-style");
+        assert_eq!(app.project.clips[0].transitions.crossfade, 10);
+        assert_eq!(app.project.clips[2].transitions.crossfade, 0);
     }
     #[test]
     fn apply_to_all_copies_only_the_current_tab_and_undoes_as_one_step() {
