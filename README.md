@@ -215,7 +215,7 @@ The Video and Audio panels change every selected clip at once. A dash marks a va
 
 ### Media
 
-The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again.
+The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again. The icon beside the title folds the library to a thin strip; click the strip's icon to open it.
 
 | Keys | What it does |
 |---|---|
@@ -230,6 +230,7 @@ The library lists everything you import. Nothing goes onto the timeline until yo
 | Double-click a name · Return | Rename the item |
 | Delete · right-click | Delete the selected items, and the clips made from them (⌘Z brings them back) |
 | Button at the bottom right | Widen or narrow the library |
+| Icon beside the title | Fold the library to a strip; the strip's icon opens it again |
 | Search field | Show only items whose names contain every word typed (Escape or × clears it) |
 | All · Video · Image · Audio | Filter the list |
 

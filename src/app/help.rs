@@ -95,7 +95,7 @@ pub(super) const SECTIONS: &[Section] = &[
     },
     Section {
         name: "Media",
-        intro: "The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again.",
+        intro: "The library lists everything you import. Nothing goes onto the timeline until you place it. The button at the bottom right widens the library into a grid, and narrows it again. The icon beside the title folds the library to a thin strip; click the strip's icon to open it.",
         keys: &[
             ("+ beside Media", "Import (or drop files onto the window)"),
             ("Folder beside Media · ⇧⌘I", "Import everything in a folder and its subfolders"),
@@ -109,6 +109,7 @@ pub(super) const SECTIONS: &[Section] = &[
             ("Double-click a name · Return", "Rename the item"),
             ("Delete · right-click", "Delete the selected items, and the clips made from them (⌘Z brings them back)"),
             ("Button at the bottom right", "Widen or narrow the library"),
+            ("Icon beside the title", "Fold the library to a strip; the strip's icon opens it again"),
             ("All · Video · Image · Audio", "Filter the list"),
         ],
         tips: &[

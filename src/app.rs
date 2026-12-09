@@ -201,6 +201,8 @@ pub struct MiniCut {
     media_rename: Option<(u64, String)>,
     /// The library is widened into a grid.
     media_expanded: bool,
+    /// The media library folded to a strip with only its icon, like the inspector's.
+    media_collapsed: bool,
     library_filter: usize,
     /// Words typed in the media panel's search field.
     library_search: String,
@@ -356,6 +358,7 @@ impl MiniCut {
             library_fresh: false,
             media_rename: None,
             media_expanded: false,
+            media_collapsed: false,
             library_filter: 0,
             library_search: String::new(),
             media_drag: None,
@@ -2037,6 +2040,25 @@ fn draw_icon(painter: &egui::Painter, center: Pos2, scale: f32, text: &str, colo
             painter.add(egui::Shape::closed_line(points, stroke));
             line((-7.0, -0.5), (7.0, -0.5));
         }
+        "media" => {
+            // The media library: a picture in front of another, with a play triangle.
+            let front = Rect::from_min_max(point(-7.5, -2.5), point(4.5, 6.5));
+            painter.rect_stroke(front, 2.0 * scale, stroke, StrokeKind::Middle);
+            let back = [
+                (-4.5, -2.5),
+                (-4.5, -5.5),
+                (7.5, -5.5),
+                (7.5, 3.5),
+                (4.5, 3.5),
+            ];
+            let points: Vec<Pos2> = back.iter().map(|&(x, y)| point(x, y)).collect();
+            painter.add(egui::Shape::line(points, stroke));
+            painter.add(egui::Shape::convex_polygon(
+                vec![point(-2.8, -0.3), point(-2.8, 4.3), point(1.2, 2.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
         "+" => {
             line((-6.0, 0.0), (6.0, 0.0));
             line((0.0, -6.0), (0.0, 6.0));
@@ -3071,6 +3093,27 @@ impl MiniCut {
         }
     }
     fn media_panel(&mut self, ctx: &egui::Context) {
+        if self.media_collapsed {
+            // Folded: a strip like the inspector's, whose icon opens the library again.
+            egui::SidePanel::left("media-strip")
+                .exact_width(48.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    theme::workspace(ui, 4, |ui| {
+                        let r = media_button(ui, 30.0, false, "Show the media library");
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("test-media-toggle"), r.rect)
+                        });
+                        if r.clicked() {
+                            self.media_collapsed = false;
+                        }
+                    })
+                });
+            return;
+        }
         // Expanded, the library takes over part of the preview's width and shows a grid.
         let wide = (ctx.screen_rect().width() * 0.5).clamp(420.0, 760.0);
         let target = if self.media_expanded { wide } else { 202.0 };
@@ -3082,22 +3125,47 @@ impl MiniCut {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 theme::workspace(ui, 10, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::panel_title(ui, "Media");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon(ui, "+", "Import video, images or audio · ⌘I").clicked() {
-                                self.pick_import();
+                    // One row of fixed height, so the icon, the title and the buttons share a
+                    // center line.
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 28.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_height(28.0);
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let r = media_button(ui, 28.0, true, "Hide the media library");
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("test-media-toggle"), r.rect)
+                            });
+                            if r.clicked() {
+                                self.media_collapsed = true;
                             }
-                            if icon(ui, "folder", "Import a whole folder · ⇧⌘I").clicked() {
-                                self.pick_import_folder();
-                            }
-                        });
-                    });
+                            theme::panel_title(ui, "Media");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon(ui, "+", "Import video, images or audio · ⌘I").clicked()
+                                {
+                                    self.pick_import();
+                                }
+                                if icon(ui, "folder", "Import a whole folder · ⇧⌘I").clicked()
+                                {
+                                    self.pick_import_folder();
+                                }
+                            });
+                        },
+                    );
+                    ui.add_space(4.0);
                     // Search by name: every word typed must appear.
                     ui.horizontal(|ui| {
                         let clear = !self.library_search.is_empty();
+                        // Leave exactly the clear button's room (28 plus the gap before it): any
+                        // more would push the panel's frame wider than the panel and clip it.
+                        let button = 28.0 + ui.spacing().item_spacing.x;
                         let field = ui.add_sized(
-                            [ui.available_width() - if clear { 24.0 } else { 0.0 }, 24.0],
+                            [
+                                ui.available_width() - if clear { button } else { 0.0 },
+                                24.0,
+                            ],
                             egui::TextEdit::singleline(&mut self.library_search)
                                 .hint_text("Search media")
                                 .margin(Vec2::new(8.0, 4.0)),
@@ -5562,6 +5630,20 @@ struct LibraryActions {
 }
 /// The small button at the bottom right of the library: arrows outwards to widen it,
 /// inwards to bring it back.
+/// The media library's icon: beside the title it folds the library to a strip; on the strip
+/// it opens it again.
+fn media_button(ui: &mut egui::Ui, size: f32, open: bool, tooltip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    let hot = response.hovered();
+    if hot {
+        ui.painter()
+            .rect_filled(rect, 5, theme::c(Color32::from_rgb(43, 47, 44)));
+    }
+    let color = if hot || open { accent() } else { muted() };
+    draw_icon(ui.painter(), rect.center(), 1.0, "media", color);
+    response.on_hover_text(tooltip)
+}
 fn expand_button(ui: &mut egui::Ui, expanded: bool, tooltip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
@@ -6190,6 +6272,7 @@ mod timeline_tests {
             library_fresh: false,
             media_rename: None,
             media_expanded: false,
+            media_collapsed: false,
             library_filter: 0,
             library_search: String::new(),
             media_drag: None,
@@ -7756,9 +7839,15 @@ mod timeline_tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| app.media_panel(ctx),
+                |ctx| {
+                    app.media_panel(ctx);
+                    // What the panel leaves for the preview.
+                    let left = ctx.available_rect().left();
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("test-media-left"), left));
+                },
             );
         };
+        let left = || ctx.data(|d| d.get_temp::<f32>(egui::Id::new("test-media-left")).unwrap());
         let shown = |app: &mut MiniCut| {
             ctx.data_mut(|d| {
                 for id in 1..=4 {
@@ -7774,6 +7863,7 @@ mod timeline_tests {
                 .collect::<Vec<u64>>()
         };
         assert_eq!(shown(&mut app), [1, 2, 3, 4]);
+        let width = left();
         app.library.replace([2, 4]);
         // Typed into the field: words match anywhere in the name, in any case and order.
         let field = ctx.data(|d| {
@@ -7792,6 +7882,8 @@ mod timeline_tests {
         draw(&mut app, vec![egui::Event::Text("SUNSET bea".into())]);
         assert_eq!(app.library_search, "SUNSET bea");
         assert_eq!(shown(&mut app), [2]);
+        // With the clear button beside the field, the panel keeps its width.
+        assert_eq!(left(), width);
         // The hidden interview left the selection; the shown beach clip stays selected.
         assert_eq!(app.library.ids, HashSet::from([2]));
         app.library_search = "beach".into();
@@ -7924,6 +8016,17 @@ mod timeline_tests {
         assert!(rect("test-media-expand").right() > narrow.right() + 200.0);
         click(&mut app, rect("test-media-expand").center(), none);
         assert!(!app.media_expanded);
+        // The icon beside the title folds the library to a strip; the strip's icon opens it.
+        click(&mut app, rect("test-media-toggle").center(), none);
+        assert!(app.media_collapsed);
+        let strip = rect("test-media-toggle");
+        assert!(strip.right() < 48.0);
+        click(&mut app, strip.center(), none);
+        assert!(!app.media_collapsed);
+        for _ in 0..12 {
+            draw(&mut app, vec![]);
+        }
+        assert_eq!(rect("test-media-1"), narrow);
     }
     #[test]
     fn text_panel_stays_still_while_a_title_edge_crosses_the_playhead() {
