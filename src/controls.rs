@@ -1325,6 +1325,88 @@ fn draw_symbol(p: &egui::Painter, c: Pos2, symbol: &str, color: Color32) {
     }
 }
 
+/// One of nine places in the frame for an image: a small frame with a block at that place.
+pub fn place_button(
+    ui: &mut egui::Ui,
+    col: usize,
+    row: usize,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let hot = response.hovered();
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        5,
+        if selected {
+            theme::c(Color32::from_rgb(43, 51, 43))
+        } else if hot {
+            theme::c(Color32::from_rgb(36, 41, 37))
+        } else {
+            Color32::TRANSPARENT
+        },
+    );
+    p.rect_stroke(
+        rect,
+        5,
+        Stroke::new(
+            1.0_f32,
+            if selected || hot {
+                theme::c(Color32::from_rgb(104, 127, 96))
+            } else {
+                theme::c(Color32::from_rgb(61, 65, 64))
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let color = if selected || hot { accent() } else { muted() };
+    let frame = Rect::from_center_size(rect.center(), Vec2::new(22.0, 14.0));
+    p.rect_stroke(
+        frame,
+        2,
+        Stroke::new(1.0_f32, color.gamma_multiply(0.6)),
+        StrokeKind::Inside,
+    );
+    let block = Vec2::new(8.0, 5.0);
+    let at = |i: usize, lo: f32, hi: f32, size: f32| match i {
+        0 => lo + 2.5 + size / 2.0,
+        1 => (lo + hi) / 2.0,
+        _ => hi - 2.5 - size / 2.0,
+    };
+    let center = Pos2::new(
+        at(col, frame.left(), frame.right(), block.x),
+        at(row, frame.top(), frame.bottom(), block.y),
+    );
+    p.rect_filled(Rect::from_center_size(center, block), 1, color);
+    response
+}
+
+/// A picture: a frame with a sun and a mountain.
+pub fn image_glyph(p: &egui::Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::new(20.0, 15.0)),
+        3,
+        stroke,
+        StrokeKind::Inside,
+    );
+    p.circle_filled(c + Vec2::new(4.5, -3.0), 1.8, color);
+    p.add(egui::Shape::line(
+        [
+            (-9.0, 5.5),
+            (-3.0, -1.0),
+            (1.5, 3.5),
+            (4.0, 1.0),
+            (9.0, 5.5),
+        ]
+        .iter()
+        .map(|&(x, y)| c + Vec2::new(x, y))
+        .collect(),
+        stroke,
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -26,6 +26,9 @@ pub(super) struct LayerUi {
     pub(super) text_tab: super::text::TextTab,
     pub(super) text_drag: Option<(Project, Pos2, [f32; 2])>,
     pub(super) text_before: Option<Project>,
+    /// The Image panel is open (instead of Video, Audio or Text).
+    pub(super) image_panel: bool,
+    pub(super) image_before: Option<Project>,
     pub(super) automation: bool,
     pub(super) add_point: bool,
     active_audio: usize,
@@ -223,6 +226,7 @@ impl MiniCut {
             .min(free);
         self.layers.draft = Some(Item {
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
             id: self.project.next_id,
             kind,
@@ -751,12 +755,23 @@ impl MiniCut {
                         .iter()
                         .find(|i| i.kind == kind && i.start <= t && t < i.end())
                     {
+                        let image = kind == Kind::Broll
+                            && i.media
+                                .and_then(|m| self.project.media(m))
+                                .is_some_and(Media::is_image);
                         if kind == Kind::Text {
                             self.layers.text_selected = Some(i.id);
                             self.layers.text_panel = true;
+                            self.layers.image_panel = false;
                             self.inspector_tab = None;
                             let start = i.start;
                             self.seek(start, Duration::ZERO);
+                        } else if image {
+                            let (id, start, end) = (i.id, i.start, i.end());
+                            self.open_image_panel(id);
+                            if self.playhead < start || self.playhead >= end {
+                                self.seek(start, Duration::ZERO);
+                            }
                         } else {
                             self.layers.draft = Some(i.clone());
                         }
@@ -877,7 +892,9 @@ impl MiniCut {
             .find(|i| i.id == item.id)
         {
             left.duration = cut;
+            left.fit_fades();
         }
+        right.fit_fades();
         self.project.tracks.items.push(right);
         self.changed(before);
     }
@@ -1041,6 +1058,7 @@ impl MiniCut {
                 push = (end - after_start).max(0);
             }
         }
+        item.fit_fades();
         let ids: std::collections::HashSet<u64> = following.iter().map(|i| i.id).collect();
         for slot in self.project.tracks.items.iter_mut() {
             if slot.id == item.id {

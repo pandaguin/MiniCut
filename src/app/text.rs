@@ -75,6 +75,7 @@ impl MiniCut {
                 media: None,
                 text: "Your text".into(),
                 typography: Typography::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
             self.project.version = self.project.version.max(14);
@@ -82,6 +83,7 @@ impl MiniCut {
             self.changed(before);
         }
         self.layers.text_panel = true;
+        self.layers.image_panel = false;
         self.inspector_tab = None;
         self.seek(start, Duration::ZERO);
     }
@@ -626,6 +628,7 @@ fn title_style_card(ui: &mut egui::Ui, index: usize, width: f32) -> bool {
                 media: None,
                 text: "Your story".into(),
                 typography,
+                overlay: Default::default(),
                 effects: Default::default(),
             };
             let mut rgb = [44, 52, 57].repeat(280 * 132);

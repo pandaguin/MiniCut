@@ -323,6 +323,7 @@ mod tests {
                 media: (kind == crate::tracks::Kind::Broll).then_some(p.media[0].id),
                 text: String::new(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }

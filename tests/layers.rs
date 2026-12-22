@@ -88,6 +88,7 @@ fn layers_share_time_picture_and_audio_in_preview_and_export() {
         let id = project.alloc_id();
         project.tracks.items.push(Item {
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
             id,
             kind,

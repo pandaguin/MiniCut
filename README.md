@@ -58,7 +58,7 @@ Import videos, photos and sound files with **+**, ⌘I or by dropping them on th
 Three extra tracks open from the icons beside the timeline:
 
 - **Text:** titles with a subtitle, six ready-made styles (Simple, Caption, Paper, Editorial, Underline, Accent), fonts, colors, shadows, backgrounds, alignment, line height, transparency for the lettering and its background, and fade in and out. The Text panel has Text, Style, Layout and Timing tabs. Select several titles (⇧-click, or drag a box across the text lane) to move them together or change their look all at once. Drag a title on the preview to place it.
-- **Top track (B-roll):** cut-aways that cover the picture while the main sound keeps playing.
+- **Top track (B-roll):** cut-aways that cover the picture while the main sound keeps playing. Images there are layers over the video, such as logos and picture-in-picture: the **Image** panel sets their size, one of nine places, rotation, opacity, a removed white or black background, and fades. Transparent PNGs let the video show through. With the panel open, drag the image on the preview to move it, resize it from a corner, rotate it or crop it.
 - **Music:** a soundtrack under your clips, with **volume points** to duck it under speech.
 
 Items on these tracks move, trim and split like clips (D splits the selected item).

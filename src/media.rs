@@ -561,8 +561,9 @@ pub fn import_image(path: &Path, control: &JobControl) -> Result<Media, String> 
             "1",
             "-vf",
             &format!("scale={pw}:{ph}:flags=lanczos"),
+            // Transparency is kept: an image on the top track lets the picture below show.
             "-pix_fmt",
-            "rgb24",
+            "rgba",
         ]
         .iter()
         .map(|s| s.to_string())

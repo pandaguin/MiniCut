@@ -1,5 +1,6 @@
 mod glyph;
 mod help;
+mod image;
 mod layers;
 mod projects;
 mod settings;
@@ -161,6 +162,13 @@ struct StyleClip {
     transitions: minicut::transitions::Transitions,
     /// It was the last clip, so it had no crossfade of its own to give.
     last: bool,
+}
+
+/// What the transform frame on the preview acts on: a main-track clip or a top-track image.
+#[derive(Clone, Copy)]
+enum FrameTarget {
+    Clip(usize),
+    Item(usize),
 }
 
 struct Slide {
@@ -994,9 +1002,22 @@ impl MiniCut {
         });
         self.job = Some((control, rx));
     }
-    /// The clip whose transform frame is shown: the primary selected clip, when it is under the
-    /// paused playhead and Video → Adjust is open with Edit on preview.
-    fn transform_target(&self) -> Option<(usize, f32)> {
+    /// What the transform frame on the preview moves: with the Image panel open, its image
+    /// while it is under the paused playhead; otherwise the primary selected clip, when it is
+    /// under the paused playhead and Video → Transform is open with Edit on preview.
+    fn transform_target(&self) -> Option<(FrameTarget, f32)> {
+        if self.layers.image_panel {
+            let i = self.image_item().filter(|_| !self.playing)?;
+            let item = &self.project.tracks.items[i];
+            if self.playhead < item.start || self.playhead >= item.end() {
+                return None;
+            }
+            let media = self.project.media(item.media?)?;
+            return Some((
+                FrameTarget::Item(i),
+                media.width as f32 / media.height.max(1) as f32,
+            ));
+        }
         if !self.transform_edit
             || self.playing
             || self.inspector_tab != Some(false)
@@ -1010,12 +1031,21 @@ impl MiniCut {
             return None;
         }
         let media = self.project.media(clip.media_id)?;
-        Some((i, media.width as f32 / media.height.max(1) as f32))
+        Some((
+            FrameTarget::Clip(i),
+            media.width as f32 / media.height.max(1) as f32,
+        ))
+    }
+    fn target_effects(&self, target: FrameTarget) -> &Effects {
+        match target {
+            FrameTarget::Clip(i) => &self.project.clips[i].effects,
+            FrameTarget::Item(i) => &self.project.tracks.items[i].effects,
+        }
     }
     /// Draws the transform frame over the preview and handles its drags. Returns whether the
     /// pointer is on a handle, and whether a click missed every handle (to toggle playback).
     fn transform_frame(&mut self, ui: &egui::Ui, dest: Rect, image: Vec2) -> (bool, bool) {
-        let Some((i, aspect)) = self.transform_target() else {
+        let Some((target, aspect)) = self.transform_target() else {
             self.transform_drag = None;
             return (false, false);
         };
@@ -1042,7 +1072,7 @@ impl MiniCut {
             let up = Vec2::new(sin, -cos);
             (c, center, mids, mids[1] + up * 26.0)
         };
-        let current = self.project.clips[i].effects.transform;
+        let current = self.target_effects(target).transform;
         let (corners, _, mids, rotate) = geometry(&current);
         let hit = |p: Pos2| -> Option<Handle> {
             if p.distance(rotate) < 10.0 {
@@ -1130,11 +1160,16 @@ impl MiniCut {
                 }
             }
             t.sanitize();
-            if t != self.project.clips[i].effects.transform {
-                let mut values = self.project.clips[i].effects.clone();
+            if t != self.target_effects(target).transform {
+                let mut values = self.target_effects(target).clone();
                 values.transform = t;
                 let fields: HashSet<Field> = fields.into_iter().collect();
-                if adjustments::apply(&mut self.project, &self.selection.ids, &values, &fields) {
+                // The selected clips move together; an image moves on its own.
+                let ids = match target {
+                    FrameTarget::Clip(_) => self.selection.ids.clone(),
+                    FrameTarget::Item(i) => HashSet::from([self.project.tracks.items[i].id]),
+                };
+                if adjustments::apply(&mut self.project, &ids, &values, &fields) {
                     self.dirty_at = Some(Instant::now());
                     self.request_preview(Duration::from_millis(130));
                 }
@@ -1147,7 +1182,7 @@ impl MiniCut {
         let handle = self.transform_drag.as_ref().map(|d| d.handle).or(hovered);
         if let Some(handle) = handle {
             // Resize cursors point the way the handle moves, following rotation.
-            let (corners, center, mids, _) = geometry(&self.project.clips[i].effects.transform);
+            let (corners, center, mids, _) = geometry(&self.target_effects(target).transform);
             ui.ctx().set_cursor_icon(match handle {
                 Handle::Move if self.transform_drag.is_some() => egui::CursorIcon::Grabbing,
                 Handle::Move => egui::CursorIcon::Grab,
@@ -1157,7 +1192,7 @@ impl MiniCut {
             });
         }
         // Draw from the latest values so the frame follows the pointer immediately.
-        let (corners, _, mids, rotate) = geometry(&self.project.clips[i].effects.transform);
+        let (corners, _, mids, rotate) = geometry(&self.target_effects(target).transform);
         let painter = ui.painter().with_clip_rect(dest.expand(40.0));
         let shadow = Stroke::new(3.0_f32, Color32::from_black_alpha(120));
         painter.add(egui::Shape::closed_line(corners.to_vec(), shadow));
@@ -4050,6 +4085,7 @@ impl MiniCut {
             media: Some(id),
             text: String::new(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         };
         let mut updated = self.project.clone();
@@ -4083,6 +4119,7 @@ impl MiniCut {
                         .clicked()
                         {
                             self.layers.text_panel = false;
+                            self.layers.image_panel = false;
                             self.inspector_tab = if self.inspector_tab == Some(audio) {
                                 None
                             } else {
@@ -4107,6 +4144,27 @@ impl MiniCut {
                     );
                     if response.on_hover_text("Text").clicked() {
                         self.layers.text_panel = !self.layers.text_panel;
+                        self.layers.image_panel = false;
+                        self.inspector_tab = None;
+                    }
+                    // Images on the B-roll track: size, place, transparency and fades.
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
+                    let on = self.layers.image_panel;
+                    if response.hovered() || on {
+                        ui.painter()
+                            .rect_filled(rect, 6, theme::c(Color32::from_rgb(43, 51, 43)));
+                    }
+                    crate::controls::image_glyph(
+                        ui.painter(),
+                        rect.center(),
+                        if on { accent() } else { muted() },
+                    );
+                    #[cfg(test)]
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new("test-image-panel"), rect));
+                    if response.on_hover_text("Image").clicked() {
+                        self.layers.image_panel = !on;
+                        self.layers.text_panel = false;
                         self.inspector_tab = None;
                     }
                     self.app_button(ui);
@@ -4116,6 +4174,15 @@ impl MiniCut {
             if let Some(before) = self.layers.text_before.take() {
                 self.changed(before);
             }
+        }
+        if !self.layers.image_panel {
+            if let Some(before) = self.layers.image_before.take() {
+                self.changed(before);
+            }
+        }
+        if self.layers.image_panel {
+            self.image_inspector(ctx);
+            return;
         }
         if self.layers.text_panel {
             self.text_inspector(ctx);
@@ -6582,6 +6649,7 @@ mod timeline_tests {
             media: None,
             text: "Title".into(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         });
         app.selection.set(None);
@@ -7095,6 +7163,7 @@ mod timeline_tests {
             media: None,
             text: "Title".into(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         });
         app.selection.set(None);
@@ -7132,6 +7201,7 @@ mod timeline_tests {
                 media: None,
                 text: "Second".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             },
         );
@@ -7272,6 +7342,86 @@ mod timeline_tests {
             .center();
         double(&mut app, icon);
         assert_eq!(app.project.clips[1].effects.brightness, 0.0, "icon");
+    }
+    #[test]
+    fn image_panel_places_keys_and_removes_a_top_track_image() {
+        use minicut::tracks::{Item, Key, Kind};
+        let ctx = egui::Context::default();
+        let mut app = app();
+        // A 1:1 picture: an image (its proxy is image.png).
+        let mut picture = app.project.media[0].clone();
+        picture.id = 50;
+        picture.proxy = "cache/x/image.png".into();
+        (picture.width, picture.height) = (400, 400);
+        picture.duration = model::MAX_STILL;
+        app.project.media.push(picture);
+        app.project.tracks.items.push(Item {
+            id: 60,
+            kind: Kind::Broll,
+            start: 10,
+            duration: 40,
+            source_in: 0,
+            media: Some(50),
+            text: String::new(),
+            typography: Default::default(),
+            overlay: Default::default(),
+            effects: Default::default(),
+        });
+        app.project.next_id = 70;
+        app.playhead = 20;
+        let draw = |app: &mut MiniCut, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 850.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.inspector(ctx),
+            );
+        };
+        let none = egui::Modifiers::default();
+        let click = |app: &mut MiniCut, id: &str| {
+            draw(app, vec![]);
+            let pos = ctx
+                .data(|d| d.get_temp::<Rect>(egui::Id::new(id)).unwrap())
+                .center();
+            draw(
+                app,
+                vec![egui::Event::PointerMoved(pos), mouse(pos, true, none)],
+            );
+            draw(app, vec![mouse(pos, false, none)]);
+            draw(app, vec![egui::Event::PointerMoved(Pos2::ZERO)]);
+        };
+        // The strip's picture icon opens the panel on the image at the playhead.
+        click(&mut app, "test-image-panel");
+        assert!(app.layers.image_panel && app.inspector_tab.is_none());
+        assert_eq!(app.image_item(), Some(0));
+        let before = app.project.clone();
+        // Top right: against the right and top edges, with a margin.
+        click(&mut app, "test-image-place-2-0");
+        let t = app.project.tracks.items[0].effects.transform;
+        // In a 1280×720 frame the 720-high square's right edge is 36 (5%) from the frame's.
+        assert!(
+            (t.x - (1280.0 - 36.0 - 360.0 - 640.0) / 1280.0).abs() < 1e-4,
+            "{t:?}"
+        );
+        // It fills the frame's height, so it cannot go against the top edge.
+        assert_eq!(t.y, 0.0);
+        click(&mut app, "test-image-key-White");
+        assert_eq!(app.project.tracks.items[0].overlay.key, Key::White);
+        // A removed background is format 18.
+        assert_eq!(app.project.version, 18);
+        // Each click is one undo step.
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project.tracks.items[0].overlay.key, Key::None);
+        assert!(app.history.undo(&mut app.project));
+        assert_eq!(app.project.tracks.items, before.tracks.items);
+        // Remove image takes it off the track.
+        click(&mut app, "test-image-remove");
+        assert!(app.project.tracks.items.is_empty());
+        // Clicking the icon again closes the panel.
+        click(&mut app, "test-image-panel");
+        assert!(!app.layers.image_panel);
     }
     #[test]
     fn copied_style_pastes_one_tab_at_a_time_onto_the_selection() {
@@ -8176,6 +8326,7 @@ mod timeline_tests {
             media: None,
             text: "Title".into(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         });
         app.project.next_id = 90;
@@ -8248,6 +8399,7 @@ mod timeline_tests {
                 media: Some(1),
                 text: String::new(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -8362,6 +8514,7 @@ mod timeline_tests {
                 media: None,
                 text: "Title".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -8513,6 +8666,7 @@ mod timeline_tests {
                 media: None,
                 text: format!("Title {id}"),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -8893,6 +9047,7 @@ mod timeline_tests {
             media: None,
             text: "Later".into(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         });
         let before = app.project.clone();

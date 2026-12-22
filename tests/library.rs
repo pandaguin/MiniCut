@@ -27,6 +27,8 @@ fn first_frame(plan: &Plan) -> Vec<u8> {
     let mut rgb = vec![0; plan.width * plan.height * 3];
     child.stdout.take().unwrap().read_exact(&mut rgb).unwrap();
     let _ = child.wait();
+    // As playback and export do: fades, the image layer and titles go on top.
+    plan.compose(0, &mut rgb, None);
     rgb
 }
 /// The pixel at the frame's center.
@@ -156,6 +158,7 @@ fn images_and_audio_import_and_play_on_any_track() {
         media: Some(i),
         text: String::new(),
         typography: Default::default(),
+        overlay: Default::default(),
         effects: Default::default(),
     });
     let item = project.tracks.items[0].clone();
@@ -179,6 +182,7 @@ fn images_and_audio_import_and_play_on_any_track() {
         media: Some(a),
         text: String::new(),
         typography: Default::default(),
+        overlay: Default::default(),
         effects: Default::default(),
     });
     let level = |p: &Project| {
@@ -272,4 +276,141 @@ fn mp3_files_import_with_their_whole_sound() {
             path.display()
         );
     }
+}
+
+/// An image on the top track is a layer over the video: its transparent parts, its opacity,
+/// its fades, its size and place, and a removed white background all let the video show.
+#[test]
+fn top_track_images_are_layers_over_the_video() {
+    use minicut::tracks::Key;
+    media::check_tools().unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".build/test-media/layers");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    std::env::set_var("MINICUT_CACHE_DIR", root.join("cache"));
+    let video = root.join("blue.mov");
+    ffmpeg(&[
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=640x360:r=30:d=2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        video.to_str().unwrap(),
+    ]);
+    // A 16:9 picture: a red block in the middle, see-through around it (a logo), or on
+    // plain white.
+    let picture = |path: &PathBuf, around: [u8; 4], format: &str| {
+        let (w, h) = (320, 180);
+        let mut raw = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let inside = (80..240).contains(&x) && (45..135).contains(&y);
+                raw.extend_from_slice(if inside { &[255, 0, 0, 255] } else { &around });
+            }
+        }
+        let rgba = root.join("raw.rgba");
+        fs::write(&rgba, raw).unwrap();
+        ffmpeg(&[
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            "320x180",
+            "-i",
+            rgba.to_str().unwrap(),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            format,
+            path.to_str().unwrap(),
+        ]);
+    };
+    let logo = root.join("logo.png");
+    picture(&logo, [0, 255, 0, 0], "rgba");
+    let card = root.join("card.png");
+    picture(&card, [255, 255, 255, 255], "rgb24");
+    let control = JobControl::default();
+    let mut project = Project::default();
+    let mut ids = Vec::new();
+    for path in [&video, &logo, &card] {
+        let mut m = media::import_any(path, &control).unwrap();
+        m.id = project.alloc_id();
+        ids.push(m.id);
+        project.media.push(m);
+    }
+    project.insert_clip(ids[0], i64::MAX).unwrap();
+    let id = project.alloc_id();
+    project.tracks.items.push(Item {
+        id,
+        kind: Kind::Broll,
+        start: 0,
+        duration: 40,
+        source_in: 0,
+        media: Some(ids[1]),
+        text: String::new(),
+        typography: Default::default(),
+        overlay: Default::default(),
+        effects: Default::default(),
+    });
+    let at = |project: &Project, t: i64, export: bool| {
+        let mut plan = Plan::at(project, t).unwrap();
+        plan.export = export;
+        let rgb = first_frame(&plan);
+        let px = |x: usize, y: usize| {
+            let i = (y * plan.width + x) * 3;
+            [rgb[i], rgb[i + 1], rgb[i + 2]]
+        };
+        let (w, h) = (plan.width, plan.height);
+        (px(w / 2, h / 2), px(w / 20, h / 20), px(w * 7 / 8, h / 2))
+    };
+    let red = |p: [u8; 3]| p[0] > 200 && p[1] < 40 && p[2] < 40;
+    let blue = |p: [u8; 3]| p[2] > 200 && p[0] < 40 && p[1] < 40;
+    // The block covers the middle; around it the video shows, in preview and export.
+    for export in [false, true] {
+        let (middle, corner, _) = at(&project, 10, export);
+        assert!(red(middle), "{middle:?}");
+        assert!(blue(corner), "{corner:?}");
+    }
+    // Half opacity: half red, half blue.
+    project.tracks.items[0].overlay.opacity = 0.5;
+    let (middle, ..) = at(&project, 10, false);
+    assert!(
+        (100..156).contains(&middle[0]) && (100..156).contains(&middle[2]),
+        "{middle:?}"
+    );
+    // A fade in: not there at first, fully there after it.
+    project.tracks.items[0].overlay = minicut::tracks::Overlay {
+        fade_in: 15,
+        ..Default::default()
+    };
+    assert!(blue(at(&project, 0, false).0));
+    assert!(red(at(&project, 20, false).0));
+    // Smaller and on the right: the middle shows the video, the right the block.
+    project.tracks.items[0].overlay = Default::default();
+    let t = &mut project.tracks.items[0].effects.transform;
+    (t.scale, t.x) = (0.3, 0.375);
+    let (middle, _, right) = at(&project, 10, false);
+    assert!(blue(middle) && red(right), "{middle:?} {right:?}");
+    // The card on white covers everything until its white is removed.
+    project.tracks.items[0].effects = Default::default();
+    project.tracks.items[0].media = Some(ids[2]);
+    let (_, corner, _) = at(&project, 10, false);
+    assert!(corner.iter().all(|c| *c > 230), "{corner:?}");
+    project.tracks.items[0].overlay.key = Key::White;
+    let (middle, corner, _) = at(&project, 10, false);
+    assert!(red(middle) && blue(corner), "{middle:?} {corner:?}");
+    let item = project.tracks.items[0].clone();
+    project.tracks.validate_item(&project, &item).unwrap();
 }

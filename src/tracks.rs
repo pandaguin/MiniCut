@@ -22,16 +22,66 @@ pub struct Item {
     /// Picture and sound settings, as on main-track clips (not used by titles).
     #[serde(default)]
     pub effects: crate::model::Effects,
+    /// How an image on the top track sits over the main picture.
+    #[serde(default, skip_serializing_if = "Overlay::is_default")]
+    pub overlay: Overlay,
+}
+/// An image on the top track is a layer over the main picture: how solid it is, how it fades
+/// in and out, and which plain background, if any, is taken out. Transparent parts of the
+/// image itself always let the picture below show through.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlay {
+    pub opacity: f32,
+    pub fade_in: Tick,
+    pub fade_out: Tick,
+    pub key: Key,
+}
+impl Default for Overlay {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+            key: Key::None,
+        }
+    }
+}
+impl Overlay {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+/// A plain background color to make transparent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Key {
+    #[default]
+    None,
+    White,
+    Black,
+}
+impl Key {
+    /// The FFmpeg filter that turns this background transparent, with a soft edge.
+    pub fn filter(self) -> &'static str {
+        match self {
+            Key::None => "",
+            Key::White => "colorkey=0xFFFFFF:0.12:0.08,",
+            Key::Black => "colorkey=0x000000:0.12:0.08,",
+        }
+    }
 }
 impl Item {
     pub fn end(&self) -> Tick {
         self.start.saturating_add(self.duration)
     }
-    /// Shortens a title's fades to fit after it was shortened.
+    /// Shortens a title's or an image's fades to fit after it was shortened.
     pub fn fit_fades(&mut self) {
         let t = &mut self.typography;
         t.fade_out = t.fade_out.min(self.duration);
         t.fade_in = t.fade_in.min(self.duration - t.fade_out);
+        let o = &mut self.overlay;
+        o.fade_out = o.fade_out.min(self.duration);
+        o.fade_in = o.fade_in.min(self.duration - o.fade_out);
     }
     /// How visible a title is `local` ticks after it starts, with its fades.
     pub fn title_opacity(&self, local: f64) -> f32 {
@@ -41,6 +91,16 @@ impl Item {
             ..Default::default()
         };
         crate::transitions::opacity_at(fades, local, self.duration).clamp(0.0, 1.0)
+    }
+    /// How visible an image layer is `local` ticks after it starts: its opacity and fades.
+    pub fn overlay_opacity(&self, local: f64) -> f32 {
+        let fades = crate::transitions::Transitions {
+            fade_in: self.overlay.fade_in,
+            fade_out: self.overlay.fade_out,
+            ..Default::default()
+        };
+        (crate::transitions::opacity_at(fades, local, self.duration) * self.overlay.opacity)
+            .clamp(0.0, 1.0)
     }
     /// This item seen as a clip, for rendering and the inspector.
     pub fn as_clip(&self, p: &Project) -> Option<crate::model::Clip> {
@@ -524,6 +584,14 @@ impl Tracks {
             {
                 return Err("Choose a valid source interval for this track.".into());
             }
+            let o = &item.overlay;
+            if !(0.0..=1.0).contains(&o.opacity)
+                || o.fade_in < 0
+                || o.fade_out < 0
+                || o.fade_in + o.fade_out > item.duration
+            {
+                return Err("Use valid opacity and fades for this image.".into());
+            }
         }
         Ok(())
     }
@@ -540,6 +608,7 @@ impl Tracks {
                     x.start = dest + lo - a;
                     x.source_in += lo - item.start;
                     x.duration = hi - lo;
+                    x.fit_fades();
                     out.items.push(x);
                 }
             }
@@ -784,6 +853,7 @@ mod text_tests {
                 ..Default::default()
             },
             effects: Default::default(),
+            overlay: Default::default(),
         };
         for alignment in [
             TextAlignment::Left,
@@ -862,6 +932,7 @@ mod text_tests {
                     ..Default::default()
                 },
                 effects: Default::default(),
+                overlay: Default::default(),
             };
             let mut new = old.clone();
             new.text = "Hello there, everyone".into();
@@ -883,6 +954,7 @@ mod text_tests {
             media: None,
             text: "Hi".into(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         };
         let mut new = old.clone();
@@ -906,6 +978,7 @@ mod text_tests {
                 ..Default::default()
             },
             effects: Default::default(),
+            overlay: Default::default(),
         };
         assert_eq!(item.title_opacity(0.0), 0.0);
         assert_eq!(item.title_opacity(14.0), 1.0);
@@ -958,6 +1031,7 @@ mod text_tests {
                 ..Default::default()
             },
             effects: Default::default(),
+            overlay: Default::default(),
         };
         let mut mosaic = vec![0; 960 * 360 * 3];
         for preset in 0..6 {

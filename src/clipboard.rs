@@ -235,6 +235,7 @@ mod tests {
                 media: (kind == Kind::Broll).then_some(media),
                 text: "Hi".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }

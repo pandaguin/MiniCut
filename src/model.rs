@@ -902,7 +902,7 @@ impl Project {
         None
     }
     pub fn validate(&mut self) -> Result<(), String> {
-        if !(1..=17).contains(&self.version) {
+        if !(1..=18).contains(&self.version) {
             return Err("This project uses a different MiniCut version.".into());
         }
         if self.media.len() > 10_000 || self.clips.len() > 100_000 {
@@ -1069,6 +1069,7 @@ mod tests {
                 media: (kind != Kind::Text).then_some(media),
                 text: "Hi".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -1126,6 +1127,7 @@ mod tests {
                 media: (kind != Kind::Text).then_some(media),
                 text: "Hi".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -1199,6 +1201,7 @@ mod tests {
                 media: None,
                 text: "Hi".into(),
                 typography: Default::default(),
+                overlay: Default::default(),
                 effects: Default::default(),
             });
         }
@@ -1520,6 +1523,7 @@ mod tests {
             media: Some(second),
             text: String::new(),
             typography: Default::default(),
+            overlay: Default::default(),
             effects: Default::default(),
         });
         assert_eq!(p.remove_media(&HashSet::from([second])), 3);

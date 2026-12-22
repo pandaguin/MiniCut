@@ -8,11 +8,53 @@ use crate::{
 };
 use std::process::Command;
 
+mod overlay;
+
 #[derive(Clone)]
 pub struct Input {
     pub media: Media,
     pub clip: Clip,
     pub local: Tick,
+}
+/// An image layer over the main picture, with its pixels made on first use.
+#[derive(Clone)]
+pub struct Layer {
+    pub input: Input,
+    pub item: crate::tracks::Item,
+    pixels: std::sync::Arc<std::sync::OnceLock<Option<std::sync::Arc<OverlayPixels>>>>,
+}
+/// An image layer drawn at the frame's size: RGB colors and an alpha mask (0 = see-through).
+pub struct OverlayPixels {
+    pub rgb: Vec<u8>,
+    pub alpha: Vec<u8>,
+}
+impl OverlayPixels {
+    /// Lays the image over `frame` at `opacity`. Its colors are premultiplied by its
+    /// transparency, so only the picture below is weighed by it.
+    pub fn blend(&self, frame: &mut [u8], opacity: f32) {
+        let k = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        for ((px, src), &a) in frame
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(self.rgb.as_chunks::<3>().0)
+            .zip(&self.alpha)
+        {
+            if a == 0 {
+                continue;
+            }
+            // How much of the picture below stays, out of 255 * 255.
+            let w = a as u32 * k;
+            if w >= 255 * 255 {
+                px.copy_from_slice(src);
+                continue;
+            }
+            for (c, s) in px.iter_mut().zip(src) {
+                *c = ((*c as u32 * (65025 - w) + *s as u32 * k * 255 + 32512) / 65025).min(255)
+                    as u8;
+            }
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Plan {
@@ -26,6 +68,8 @@ pub struct Plan {
     /// Export renders: decode originals with high-quality scaling at any size.
     pub export: bool,
     pub broll: Option<Input>,
+    /// An image on the top track: a layer drawn over the main picture.
+    pub overlay: Option<Layer>,
     pub extra: Option<Input>,
     pub title: Option<crate::tracks::Item>,
     curves: [crate::tracks::Curve; 2],
@@ -56,7 +100,13 @@ impl Plan {
                 clip,
                 local: time - item.start,
             };
-            if item.kind == Kind::Broll {
+            if item.kind == Kind::Broll && input.media.is_image() {
+                plan.overlay = Some(Layer {
+                    input,
+                    item: item.clone(),
+                    pixels: Default::default(),
+                });
+            } else if item.kind == Kind::Broll {
                 plan.broll = Some(input);
             } else {
                 plan.extra = Some(input);
@@ -95,6 +145,7 @@ impl Plan {
                     crossfade: d,
                     export: false,
                     broll: None,
+                    overlay: None,
                     extra: None,
                     title: None,
                     curves: Default::default(),
@@ -113,10 +164,28 @@ impl Plan {
             crossfade: 0,
             export: false,
             broll: None,
+            overlay: None,
             extra: None,
             title: None,
             curves: Default::default(),
         })
+    }
+    /// The image layer's colors and transparency at this plan's size, made once per span
+    /// (it is a still) and kept for the next few spans and seeks.
+    fn overlay_pixels(&self, layer: &Layer) -> Option<std::sync::Arc<OverlayPixels>> {
+        layer
+            .pixels
+            .get_or_init(|| {
+                overlay::pixels(
+                    &layer.input,
+                    &layer.item,
+                    self.width,
+                    self.height,
+                    self.export,
+                )
+                .ok()
+            })
+            .clone()
     }
     pub fn remaining(&self) -> Tick {
         self.end - self.start
@@ -128,7 +197,14 @@ impl Plan {
         if self.width == 0 || self.height == 0 || self.width > 1280 || self.height > 720 {
             return Err("Invalid proxy dimensions. Rebuild this proxy.".into());
         }
-        for input in self.inputs.iter().chain(&self.broll).chain(&self.extra) {
+        let layer = self.overlay.as_ref().map(|l| &l.input);
+        for input in self
+            .inputs
+            .iter()
+            .chain(&self.broll)
+            .chain(&self.extra)
+            .chain(layer)
+        {
             if !input.media.proxy.is_file() {
                 return Err("Proxy is missing. Reconnect the source drive and rebuild it.".into());
             }
@@ -264,6 +340,16 @@ impl Plan {
                     for value in first.iter_mut() {
                         *value = (*value as f32 * opacity).round() as u8;
                     }
+                }
+            }
+        }
+        if let Some(layer) = &self.overlay {
+            let opacity = layer
+                .item
+                .overlay_opacity(layer.input.local as f64 + offset);
+            if opacity > 0.0 {
+                if let Some(pixels) = self.overlay_pixels(layer) {
+                    pixels.blend(first, opacity);
                 }
             }
         }
